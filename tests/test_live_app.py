@@ -170,3 +170,69 @@ def test_terrain_replacement_requires_full_coverage(tmp_path, monkeypatch):
     changed = load_dataset(tmp_path)
     assert (changed.terrain[:, 10:] == 400).all() and np.isfinite(changed.terrain).all()
     assert changed.meta["sources"][0].startswith("Teren: NMT GUGiK")
+
+
+def bdot_package(cache, trees, buildings, name="2403_GML.zip", extra=()):
+    """Paczka jak z GUGiK: warstwy GML z rozszerzeniem .xml."""
+    import zipfile
+
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    folder = cache / "bdot10k"
+    folder.mkdir(exist_ok=True)
+    with zipfile.ZipFile(folder / name, "w") as archive:
+        for layer, column, rows in (
+            ("OT_PTLZ_A", "rodzaj", trees), ("OT_BUBD_A", "kategoriaIstnienia", buildings),
+            *extra,
+        ):
+            path = folder / f"{layer}.gml"
+            gpd.GeoDataFrame(
+                {column: [kind for kind, _ in rows]},
+                geometry=[box(X0 + x, Y0 - y - h, X0 + x + w, Y0 - y) for _, (x, y, w, h) in rows],
+                crs=2180,
+            ).to_file(path, driver="GML")
+            archive.write(path, f"PL.PZGiK.1.2403/BDOT10k/PL.PZGiK.1.2403__{layer}.xml")
+
+
+def test_cover_replacement_changes_only_the_powiat(tmp_path):
+    from soia.live.prepare import replace_cover
+
+    small_dataset(tmp_path)
+    before = load_dataset(tmp_path)
+    before.forest[:] = 1
+    before.built[:20] = 7
+    save_dataset(before, tmp_path)
+    # Las wychodzi 200 m poza powiat; zadrzewienie i budynek w budowie się nie liczą.
+    bdot_package(
+        tmp_path,
+        [("las", (-200, 0, 400, 300)), ("zagajnik", (1000, 1000, 100, 100)),
+         ("zadrzewienie", (500, 500, 300, 300))],
+        [("eksploatowany", (1500, 1500, 50, 50)), ("w budowie", (600, 1500, 50, 50))],
+    )
+    result = replace_cover(tmp_path, tmp_path)
+    after = load_dataset(tmp_path)
+    inside = np.zeros(after.forest.shape, bool)
+    inside[50:250, 50:250] = True
+    assert (after.forest[~inside] == 1).all() and (after.built[~inside] == before.built[~inside]).all()
+    assert after.forest[inside].sum() == 20 * 30 + 10 * 10
+    assert after.forest[60, 60] == 1 and after.forest[155, 155] == 1 and after.forest[110, 110] == 0
+    assert after.built[202, 202] == 100 and after.built[202, 112] == 0
+    assert result["budynki"] == 1 and result["las_km2"] == {"przed": 4.0, "po": 0.1}
+    assert after.meta["sources"][1].startswith("Las: BDOT10k")
+    assert after.meta["sources"][0] == before.meta["sources"][0]
+    assert np.array_equal(after.terrain, before.terrain)
+
+
+def test_cover_replacement_rejects_foreign_package(tmp_path):
+    from soia.live import sources
+    from soia.live.prepare import replace_cover
+
+    small_dataset(tmp_path)
+    bdot_package(
+        tmp_path, [("las", (90000, 0, 100, 100))], [("eksploatowany", (90000, 0, 50, 50))]
+    )
+    files = {p.name: p.read_bytes() for p in tmp_path.glob("*.*") if p.is_file()}
+    with pytest.raises(sources.SourceError, match="dane bez zmian"):
+        replace_cover(tmp_path, tmp_path)
+    assert files == {p.name: p.read_bytes() for p in tmp_path.glob("*.*") if p.is_file()}

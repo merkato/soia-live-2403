@@ -10,13 +10,18 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
 
 ## Stan i następne kroki
 
-1. Teren w `data/live/2403` pochodzi z Copernicus 30 m. `soia live terrain` podmienia go
-   na NMT GUGiK. Zapytanie WCS w `sources.gugik_terrain` nie było sprawdzone na żywej
-   usłudze, bo sesja w chmurze nie miała dostępu do Geoportalu. Zacznij od `soia live check`.
-   Po podmianie zatwierdź `data/live/2403`.
-2. BDOT10k nie jest podłączony. `check` pokazuje tylko, czy paczka powiatu jest dostępna.
-   Las i zabudowę należy z niej wziąć po obejrzeniu prawdziwego pliku.
-3. Model wymaga kalibracji pomiarami przy kilku syrenach.
+1. Teren w `data/live/2403` pochodzi z NMT GUGiK (podmiana 2026-12-29, powiat pokryty
+   w 100%); poza Polską został Copernicus 30 m. Usługa WCS bywa niedostępna, a przy kaflach
+   10 km po cichu zwraca zera w części obszaru, dlatego kafel ma 4 km.
+2. Las i zabudowa w powiecie pochodzą z BDOT10k (`soia live cover`, podmiana 2026-12-29);
+   w 10-kilometrowym buforze zostały WorldCover i OSM. Pokrycie wzrosło przez to z 77,0%
+   do 83,3%. Liczba kondygnacji z BDOT10k nie jest używana, dachy mają stałe 8 m.
+3. Model wymaga kalibracji pomiarami przy kilku syrenach, najpierw wśród zieleni przydomowej.
 4. Syrena `SOiA-20260416-83861` ma w ewidencji gminę Słomniki, a współrzędne w powiecie
    cieszyńskim. Do wyjaśnienia z właścicielem danych; nie usuwać samodzielnie.
-5. Wdrożenie na OVH: `deploy/compose.yml` (Caddy, HTTPS, hasło).
+5. `soia live models` dodaje V10 z BDOT10k, metodę V13 i dobór miejsc dla wszystkich
+   mieszkańców (`national.py`, `placement.py`). Po `prepare` uruchom `terrain`, `cover`, `models`.
+6. Następny etap: wspólny obszar KM PSP Jelenia Góra, powiaty 0261 i 0206. Ewidencja nie ma
+   kodów TERYT, a miasto zapisuje jako „m. Jelenia Góra”. Najpierw obsługa kilku powiatów
+   w `prepare`, potem osobne repozytorium.
+7. Wdrożenie na OVH: `deploy/compose.yml` (Caddy, HTTPS, hasło).

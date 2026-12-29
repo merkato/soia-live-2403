@@ -57,6 +57,40 @@ Przerwane pobieranie wznawia się od brakujących kafli. Wynik zatwierdź w Git:
 git add data/live/2403 && git commit -m "Teren 2403: NMT GUGiK"
 ```
 
+## Podmiana lasu i zabudowy na BDOT10k
+
+Zestaw `2403` w repozytorium ma już las i budynki z BDOT10k. Po ponownym `soia live prepare`
+podmień je jeszcze raz (ok. 100 MB pobierania, serwer bywa wolny):
+
+```bash
+docker compose -f deploy/local.yml run --rm app cover
+```
+
+Podmiana obejmuje tylko powiat, bo paczka GUGiK kończy się na jego granicy. W buforze
+zostają WorldCover i OpenStreetMap. Paczka zostaje w `data/cache/live/bdot10k`; aby pobrać
+nowszą, usuń ją i uruchom polecenie ponownie. Aplikacja wczytuje dane przy starcie.
+
+## Propozycje nowych miejsc i V10 z BDOT10k
+
+Zestaw `2403` ma już potrzebne dane. Po ponownym `soia live prepare` dodaj je poleceniem
+(z wydania krajowego pobiera tylko raster stref powodziowych i listę budynków, do 25 MB):
+
+```bash
+docker compose -f deploy/local.yml run --rm app models
+```
+
+W sekcji „Propozycje miejsc” są trzy sposoby wyboru:
+
+- **Analiza krajowa V13, opublikowana**: kandydaci z wydania 2026.05, bez zmian;
+- **Metoda V13 na danych BDOT10k**: ta sama metoda dla bieżącego scenariusza. Szuka tylko
+  w strefach powodziowych, a liczba osób to ludność luki, nie policzony zasięg;
+- **Dla wszystkich mieszkańców**: miejsca, które w modelu terenowym obejmą najwięcej osób
+  spoza zasięgu, dla wybranej mocy i liczby syren. Pierwsze liczenie dla danej mocy trwa
+  do minuty, następne ułamek sekundy.
+
+Oba przeliczane tryby uwzględniają zmiany w scenariuszu. Warstwa „V10 z BDOT10k” pokazuje
+model krajowy z karami według BDOT10k i też reaguje na zmiany.
+
 ## Wdrożenie na serwerze (np. OVH)
 
 Wymagania: Docker z Compose, 2 GB RAM, 10 GB wolnego dysku, rekord DNS `A`

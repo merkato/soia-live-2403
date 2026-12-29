@@ -1,7 +1,8 @@
 """Pobieranie danych wejściowych dla jednego powiatu.
 
 Teren: NMT GUGiK (WCS, dane PZGiK) albo - gdy usługa jest niedostępna lub obszar
-leży poza Polską - Copernicus DEM GLO-30. Las: ESA WorldCover 10 m. Zabudowa
+leży poza Polską - Copernicus DEM GLO-30. Las i zabudowa w powiecie: BDOT10k,
+w buforze ESA WorldCover 10 m i OpenStreetMap. Zabudowa
 i ludność: warstwy V11 z wydania krajowego.
 """
 
@@ -11,12 +12,16 @@ import io
 import math
 import os
 import shutil
+import tempfile
+import time
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import pyogrio
 import rasterio
 import requests
 from rasterio.enums import Resampling
@@ -32,6 +37,8 @@ GUGIK_NMT_WCS = (
 GUGIK_COVERAGE = "DTM_PL-KRON86-NH_TIFF"
 BDOT10K = "https://opendata.geoportal.gov.pl/bdot10k/schemat2021/{woj}/{pow}_GML.zip"
 COPERNICUS = "https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"
+BDOT10K_FOREST = ("las", "zagajnik")  # zadrzewienia nie tłumią jak zwarty las
+BDOT10K_STANDING = ("eksploatowany", "nieczynny")
 WORLDCOVER = (
     "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/"
     "ESA_WorldCover_10m_2021_v200_{name}_Map.tif"
@@ -39,6 +46,9 @@ WORLDCOVER = (
 WORLDCOVER_TREES = 10
 WORLDCOVER_NODATA = 0
 CHUNK = 32 * 1024 * 1024
+# Przy 10 km usługa zwraca zera w części obszaru; przy 4-5 km sprawdzony obszar był pełny.
+GUGIK_TILE_M = 4000.0
+GUGIK_PAUSES = (5, 15, 30, 60)  # sekundy przed kolejnymi próbami
 
 
 class SourceError(RuntimeError):
@@ -224,46 +234,119 @@ def copernicus_surface(grid: Grid, cache: Path) -> np.ndarray:
     return surface
 
 
-def gugik_terrain(grid: Grid, cache: Path, *, tile_cells: int = 1000) -> np.ndarray:
+def _get_gugik(session: requests.Session, params: dict) -> requests.Response:
+    """Ponawia zapytanie: Geoportal bywa przeciążony i zrywa połączenia bez odpowiedzi."""
+    for pause in (*GUGIK_PAUSES, None):
+        try:
+            response = session.get(GUGIK_NMT_WCS, timeout=120, params=params)
+            response.raise_for_status()
+            return response
+        except requests.RequestException as error:
+            status = getattr(error.response, "status_code", None)
+            permanent = status is not None and status < 500 and status != 429
+            if pause is None or permanent:
+                raise SourceError(f"NMT GUGiK niedostępny: {error}") from error
+            print(f"NMT GUGiK nie odpowiada, kolejna próba za {pause} s", flush=True)
+            time.sleep(pause)
+    raise AssertionError("nieosiągalne")
+
+
+def _gugik_tile(session: requests.Session, box: tuple, rows: int, cols: int, path: Path):
+    if not path.exists():
+        response = _get_gugik(session, {
+            "SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
+            "COVERAGE": GUGIK_COVERAGE, "FORMAT": "image/tiff",
+            "CRS": "EPSG:2180", "RESPONSE_CRS": "EPSG:2180",
+            "BBOX": ",".join(f"{value:.2f}" for value in box),
+            "WIDTH": cols, "HEIGHT": rows,
+        })
+        if response.content[:4] not in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+            raise SourceError(f"NMT GUGiK: odpowiedź nie jest GeoTIFF: {response.text[:200]}")
+        partial = path.with_suffix(f".{os.getpid()}.part")
+        partial.write_bytes(response.content)
+        partial.replace(path)
+    with rasterio.open(path) as src:
+        data = src.read(1).astype(np.float32)
+        if data.shape != (rows, cols):
+            raise SourceError(f"NMT GUGiK: nieoczekiwany rozmiar {data.shape}")
+        if src.nodata is not None:
+            data[data == src.nodata] = np.nan
+    # Poza zasięgiem danych usługa zwraca zero albo duże wartości ujemne.
+    data[(data == 0) | (data < -10)] = np.nan
+    return data
+
+
+def gugik_terrain(grid: Grid, cache: Path, *, tile_m: float = GUGIK_TILE_M) -> np.ndarray:
     """NMT GUGiK przepróbkowany przez usługę WCS do rozdzielczości siatki."""
     out = np.full(grid.shape, np.nan, dtype=np.float32)
     session = requests.Session()
     cache.mkdir(parents=True, exist_ok=True)
-    for r0 in range(0, grid.rows, tile_cells):
-        for c0 in range(0, grid.cols, tile_cells):
-            rows, cols = min(tile_cells, grid.rows - r0), min(tile_cells, grid.cols - c0)
-            west, north = grid.x0 + c0 * grid.cell, grid.y0 - r0 * grid.cell
-            box = (west, north - rows * grid.cell, west + cols * grid.cell, north)
-            path = cache / f"nmt_{grid.cell:g}_{box[0]:.0f}_{box[3]:.0f}_{cols}x{rows}.tif"
-            if not path.exists():
-                try:
-                    response = session.get(GUGIK_NMT_WCS, timeout=120, params={
-                        "SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
-                        "COVERAGE": GUGIK_COVERAGE, "FORMAT": "image/tiff",
-                        "CRS": "EPSG:2180", "RESPONSE_CRS": "EPSG:2180",
-                        "BBOX": ",".join(f"{value:.2f}" for value in box),
-                        "WIDTH": cols, "HEIGHT": rows,
-                    })
-                    response.raise_for_status()
-                except requests.RequestException as error:
-                    raise SourceError(f"NMT GUGiK niedostępny: {error}") from error
-                if response.content[:4] not in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
-                    raise SourceError(f"NMT GUGiK: odpowiedź nie jest GeoTIFF: {response.text[:200]}")
-                path.write_bytes(response.content)
-            with rasterio.open(path) as src:
-                data = src.read(1).astype(np.float32)
-                if data.shape != (rows, cols):
-                    raise SourceError(f"NMT GUGiK: nieoczekiwany rozmiar {data.shape}")
-                if src.nodata is not None:
-                    data[data == src.nodata] = np.nan
-            # Poza zasięgiem danych usługa zwraca zero albo duże wartości ujemne.
-            data[(data == 0) | (data < -10)] = np.nan
-            out[r0 : r0 + rows, c0 : c0 + cols] = data
+    size = max(1, int(tile_m / grid.cell))
+    with ThreadPoolExecutor(3) as pool:
+        jobs = []
+        for r0 in range(0, grid.rows, size):
+            for c0 in range(0, grid.cols, size):
+                rows, cols = min(size, grid.rows - r0), min(size, grid.cols - c0)
+                west, north = grid.x0 + c0 * grid.cell, grid.y0 - r0 * grid.cell
+                box = (west, north - rows * grid.cell, west + cols * grid.cell, north)
+                path = cache / f"nmt_{grid.cell:g}_{box[0]:.0f}_{box[3]:.0f}_{cols}x{rows}.tif"
+                job = pool.submit(_gugik_tile, session, box, rows, cols, path)
+                jobs.append((np.s_[r0 : r0 + rows, c0 : c0 + cols], job))
+        try:
+            for done, (part, job) in enumerate(jobs, 1):
+                out[part] = job.result()
+                if done % 20 == 0:
+                    print(f"NMT GUGiK: {done}/{len(jobs)} kafli", flush=True)
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     return out
 
 
+def bdot10k_frames(teryt: str, cache: Path, layers: dict[str, list[str]]) -> dict[str, Any]:
+    """Wybrane warstwy z paczki BDOT10k powiatu (EPSG:2180); brak warstwy w paczce to błąd."""
+    try:
+        package = _download(
+            BDOT10K.format(woj=teryt[:2], pow=teryt), cache / "bdot10k" / f"{teryt}_GML.zip"
+        )
+    except requests.RequestException as error:
+        raise SourceError(f"BDOT10k niedostępny: {error}") from error
+    frames = {}
+    with zipfile.ZipFile(package) as archive, tempfile.TemporaryDirectory() as temporary:
+        for layer, columns in layers.items():
+            suffix = f"__{layer}.xml"
+            name = next((n for n in archive.namelist() if n.endswith(suffix)), None)
+            if name is None:
+                raise SourceError(f"Paczka BDOT10k nie zawiera warstwy {layer}")
+            path = Path(temporary) / f"{layer}.gml"
+            with archive.open(name) as source, path.open("wb") as target:
+                shutil.copyfileobj(source, target, 1 << 20)
+            if not pyogrio.list_layers(path).size:
+                continue  # pusta warstwa nie ma nawet definicji obiektu
+            frame = pyogrio.read_dataframe(path, columns=columns)
+            if frame.crs is None or frame.crs.to_epsg() != 2180:
+                raise SourceError(f"BDOT10k {layer}: nieoczekiwany układ {frame.crs}")
+            frames[layer] = frame
+    return frames
+
+
+def bdot10k_layers(teryt: str, cache: Path) -> tuple[Any, Any]:
+    """Las (z zagajnikami) i istniejące budynki powiatu z paczki BDOT10k."""
+    frames = bdot10k_frames(
+        teryt, cache, {"OT_PTLZ_A": ["rodzaj"], "OT_BUBD_A": ["kategoriaIstnienia"]}
+    )
+    if len(frames) < 2:
+        raise SourceError("BDOT10k: pusta warstwa lasu lub budynków; dane bez zmian")
+    trees, buildings = frames["OT_PTLZ_A"], frames["OT_BUBD_A"]
+    return trees[trees["rodzaj"].isin(BDOT10K_FOREST)], standing(buildings)
+
+
+def standing(buildings: Any) -> Any:
+    return buildings[buildings["kategoriaIstnienia"].isin(BDOT10K_STANDING)]
+
+
 def bdot10k_status(teryt: str) -> str:
-    """Sprawdza tylko dostępność paczki BDOT10k; model jeszcze z niej nie korzysta."""
+    """Sprawdza dostępność paczki BDOT10k bez pobierania."""
     url = BDOT10K.format(woj=teryt[:2], pow=teryt)
     try:
         with requests.get(url, stream=True, timeout=30) as response:

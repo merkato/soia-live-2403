@@ -55,7 +55,7 @@ def test_gugik_tiles_are_assembled_and_gaps_filled(tmp_path, monkeypatch):
         return SimpleNamespace(content=content, text="", raise_for_status=lambda: None)
 
     monkeypatch.setattr(sources.requests.Session, "get", fake_get)
-    terrain = sources.gugik_terrain(GRID, tmp_path, tile_cells=25)
+    terrain = sources.gugik_terrain(GRID, tmp_path, tile_m=250)
     assert sorted(requested) == [(15, 5), (15, 25), (25, 5), (25, 25)]
     assert terrain[0, 0] == 105 and terrain[-1, 30] == 405
     assert np.isnan(terrain[:, 36:]).all()
@@ -70,6 +70,40 @@ def test_gugik_service_exception_is_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(sources.requests.Session, "get", lambda *a, **k: reply)
     with pytest.raises(sources.SourceError, match="nie jest GeoTIFF"):
         sources.gugik_terrain(GRID, tmp_path)
+
+
+def test_gugik_dropped_connection_is_retried(tmp_path, monkeypatch):
+    calls, pauses = [], []
+
+    def flaky_get(self, url, timeout, params):
+        calls.append(params["BBOX"])
+        if len(calls) < 3:
+            raise sources.requests.ConnectionError("zerwane")
+        box = [float(v) for v in params["BBOX"].split(",")]
+        content = geotiff(np.full(GRID.shape, 300.0), box)
+        return SimpleNamespace(content=content, text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(sources.requests.Session, "get", flaky_get)
+    monkeypatch.setattr(sources.time, "sleep", pauses.append)
+    assert (sources.gugik_terrain(GRID, tmp_path) == 300).all()
+    assert len(calls) == 3 and pauses == [5, 15]
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(404, 1), (503, 5)])
+def test_gugik_http_errors(tmp_path, monkeypatch, status, attempts):
+    calls = []
+
+    def failing_get(self, url, timeout, params):
+        calls.append(1)
+        reply = sources.requests.Response()
+        reply.status_code = status
+        return reply
+
+    monkeypatch.setattr(sources.requests.Session, "get", failing_get)
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    with pytest.raises(sources.SourceError, match="niedostępny"):
+        sources.gugik_terrain(GRID, tmp_path)
+    assert len(calls) == attempts
 
 
 def test_zip_member_is_fetched_by_range_and_verified(tmp_path, monkeypatch):

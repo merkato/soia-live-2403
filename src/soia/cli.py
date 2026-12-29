@@ -52,10 +52,16 @@ def _parser() -> argparse.ArgumentParser:
     for name, text in (
         ("check", "sprawdź dostęp do danych GUGiK"),
         ("terrain", "podmień teren gotowego zestawu na NMT GUGiK"),
+        ("cover", "podmień las i zabudowę w powiecie na BDOT10k"),
+        ("models", "dodaj dane do V10 z BDOT10k, V13 i doboru miejsc"),
     ):
         step = live_commands.add_parser(name, help=text)
         step.add_argument("--data", type=Path, default=Path("data/live/2403"))
         step.add_argument("--cache", type=Path, default=Path("data/cache/live"))
+        if name == "models":
+            step.add_argument(
+                "--manifest", type=Path, default=Path("data/manifests/data-manifest.json")
+            )
     serve = live_commands.add_parser("serve", help="uruchom interfejs WWW")
     serve.add_argument("--data", type=Path, default=Path("data/live/2403"))
     serve.add_argument("--state", type=Path, default=Path("outputs/live-state"))
@@ -73,12 +79,22 @@ def _live(args: argparse.Namespace) -> None:
 
             uvicorn.run(create_app(args.data, args.state), host=args.host, port=args.port)
             return
-        from .live.prepare import check_sources, prepare, replace_terrain
+        from .live.prepare import (
+            add_national_models,
+            check_sources,
+            prepare,
+            replace_cover,
+            replace_terrain,
+        )
     except ImportError as error:
         raise RuntimeError(f"brak zależności ({error.name}); zainstaluj dodatek 'live'") from error
-    if args.live_command in ("check", "terrain"):
-        step = check_sources if args.live_command == "check" else replace_terrain
-        print(json.dumps(step(args.data, args.cache), ensure_ascii=False, indent=2))
+    steps = {"check": check_sources, "terrain": replace_terrain, "cover": replace_cover}
+    if args.live_command == "models":
+        result = add_national_models(args.data, args.cache, args.manifest)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    if args.live_command in steps:
+        print(json.dumps(steps[args.live_command](args.data, args.cache), ensure_ascii=False, indent=2))
         return
     manifest = load_manifest(args.manifest)
     if str(manifest.get("release")) != args.release:

@@ -39,7 +39,28 @@
       <label>Wysokość <input id="new-height" type="number" min="3" max="30" step="0.5" value="12"> m</label>
     </div>
     <button id="add" class="primary" aria-pressed="false">Wskaż miejsce na mapie</button>
-    <label class="check"><input type="checkbox" id="show-proposals" checked> <span id="proposals-label">Pokaż propozycje z analizy krajowej</span></label>
+  </section>
+
+  <section>
+    <h2>Propozycje miejsc</h2>
+    <label class="field">Sposób wyboru <select id="place-mode">
+      <option value="published">Analiza krajowa V13, opublikowana</option>
+      <option value="v13">Metoda V13 na danych BDOT10k</option>
+      <option value="all">Dla wszystkich mieszkańców</option>
+    </select></label>
+    <p id="place-help" class="muted"></p>
+    <div class="row" id="place-options" hidden>
+      <label>Liczba <input id="place-count" type="number" min="1" max="30" value="5"></label>
+      <label id="place-power-label">Moc <select id="place-power">
+        <option value="300">300 W</option><option value="600">600 W</option>
+        <option value="900" selected>900 W</option><option value="1200">1200 W</option>
+      </select></label>
+    </div>
+    <label class="check" id="place-masts-label" hidden><input type="checkbox" id="place-masts" checked> Także maszty tam, gdzie brak budynku publicznego</label>
+    <button id="place" class="primary" hidden>Wyznacz miejsca</button>
+    <ul id="place-list"></ul>
+    <button id="place-all" hidden>Włącz wszystkie do scenariusza</button>
+    <label class="check"><input type="checkbox" id="show-proposals" checked> <span id="proposals-label">Pokaż propozycje na mapie</span></label>
   </section>
 
   <section>
@@ -80,6 +101,7 @@
     <button data-layer="diff" aria-pressed="false">Zmiana</button>
     <button data-layer="redundancy" aria-pressed="false">Liczba syren</button>
     <button data-layer="v10" aria-pressed="false">Model krajowy V10</button>
+    <button data-layer="v10bdot" aria-pressed="false" hidden>V10 z BDOT10k</button>
   </div>
   <div id="legend"></div>
   <div id="toast" role="status"></div>
