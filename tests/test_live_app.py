@@ -159,7 +159,7 @@ def test_terrain_replacement_requires_full_coverage(tmp_path, monkeypatch):
     holes = np.full(relief.shape, 400, np.float32)
     holes[:, 100:] = np.nan
     monkeypatch.setattr(sources, "gugik_terrain", lambda *a: holes)
-    with pytest.raises(sources.SourceError, match="dane bez zmian"):
+    with pytest.raises(sources.SourceError, match="dane bez zmian. Niepełne"):
         replace_terrain(tmp_path, tmp_path)
     assert load_dataset(tmp_path).meta["terrain"] == "Copernicus 30 m"
 

@@ -241,16 +241,27 @@ def replace_terrain(root: Path, cache: Path) -> dict[str, Any]:
     dataset = load_dataset(root)
     if dataset.meta["terrain"] == GUGIK_LABEL:
         return {"output": str(root), "terrain": GUGIK_LABEL, "zmiana": "brak, teren już podmieniony"}
-    nmt = sources.gugik_terrain(dataset.surface_grid, cache)
-    inside = np.isfinite(nmt)
     # Powiat musi być pokryty w całości; ubytki są dopuszczalne tylko w buforze za granicą.
     rows, cols = np.nonzero(dataset.gmina)
     grid, surface = dataset.grid, dataset.surface_grid
     r = ((surface.y0 - (grid.y0 - (rows + 0.5) * grid.cell)) // surface.cell).astype(int)
     c = ((grid.x0 + (cols + 0.5) * grid.cell - surface.x0) // surface.cell).astype(int)
+    required = np.zeros(surface.shape, dtype=bool)
+    required[r, c] = True
+    nmt = sources.gugik_terrain(surface, cache, required)
+    inside = np.isfinite(nmt)
     covered = float(inside[r, c].mean())
     if covered < 0.99:
-        raise sources.SourceError(f"NMT GUGiK pokrywa tylko {covered:.1%} powiatu; dane bez zmian")
+        codes = dataset.gmina[rows, cols]
+        shares = {
+            item["nazwa"]: float(inside[r, c][codes == i].mean())
+            for i, item in enumerate(dataset.meta["gminy"], 1)
+            if (codes == i).any()
+        }
+        detail = ", ".join(f"{name} {share:.0%}" for name, share in shares.items() if share < 0.99)
+        raise sources.SourceError(
+            f"NMT GUGiK pokrywa tylko {covered:.1%} powiatu; dane bez zmian. Niepełne: {detail}"
+        )
     before = dataset.terrain
     dataset.terrain = sources.blend_terrain(nmt, before)
     dataset.meta["terrain"] = GUGIK_LABEL

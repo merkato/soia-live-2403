@@ -56,7 +56,7 @@ def test_gugik_tiles_are_assembled_and_gaps_filled(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sources.requests.Session, "get", fake_get)
     terrain = sources.gugik_terrain(GRID, tmp_path, tile_cells=25)
-    assert sorted(requested) == [(15, 5), (15, 25), (25, 5), (25, 25)]
+    assert sorted(set(requested)) == [(15, 5), (15, 25), (25, 5), (25, 25)]
     assert terrain[0, 0] == 105 and terrain[-1, 30] == 405
     assert np.isnan(terrain[:, 36:]).all()
     fallback = np.where(np.isnan(terrain), 500, terrain) - 2
@@ -98,7 +98,7 @@ def test_gugik_splits_tiles_the_service_refuses(tmp_path, monkeypatch):
     calls = gugik_stub(monkeypatch, lambda p, box, n: p["WIDTH"] > 10)
     terrain = sources.gugik_terrain(GRID, tmp_path, tile_cells=20, min_cells=5)
     assert np.array_equal(terrain, EXPECTED)
-    assert calls.count(20) == 2  # po pierwszym podziale nie próbuje już dużych
+    assert calls.count(20) == 4  # po pierwszym podziale nie próbuje już dużych
     calls.clear()
     sources.gugik_terrain(GRID, tmp_path, tile_cells=10, min_cells=5)
     assert not calls  # wznowienie korzysta z zapisanych fragmentów
@@ -109,6 +109,19 @@ def test_gugik_retries_a_dropped_connection(tmp_path, monkeypatch):
     assert np.array_equal(sources.gugik_terrain(GRID, tmp_path, tile_cells=20), EXPECTED)
 
 
+def test_gugik_does_not_repeat_a_rejected_request(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_get(self, url, timeout, params):
+        calls.append(1)
+        raise sources.requests.HTTPError("403", response=SimpleNamespace(status_code=403))
+
+    monkeypatch.setattr(sources.requests.Session, "get", fake_get)
+    with pytest.raises(sources.SourceError, match="403"):
+        sources.gugik_terrain(GRID, tmp_path)
+    assert len(calls) == 1
+
+
 def test_gugik_distinguishes_gap_from_outage(tmp_path, monkeypatch):
     gugik_stub(monkeypatch, lambda p, box, n: box[0] >= 480300)
     terrain = sources.gugik_terrain(GRID, tmp_path / "a", tile_cells=10, min_cells=10)
@@ -116,6 +129,31 @@ def test_gugik_distinguishes_gap_from_outage(tmp_path, monkeypatch):
     gugik_stub(monkeypatch, lambda p, box, n: n > 3)
     with pytest.raises(sources.SourceError, match="dokończy resztę"):
         sources.gugik_terrain(GRID, tmp_path / "b", tile_cells=10, min_cells=10)
+
+
+def test_gugik_fills_gaps_from_second_layer_and_small_tiles(tmp_path, monkeypatch):
+    def fake_get(self, url, timeout, params):
+        box = [float(v) for v in params["BBOX"].split(",")]
+        xs = box[0] + (np.arange(params["WIDTH"]) + 0.5) * 10 - 480000
+        data = np.tile(xs + 100, (params["HEIGHT"], 1))
+        if params["COVERAGE"] == sources.GUGIK_KRON:
+            data[:, (xs > 200) & (xs < 300)] = 0  # arkusze tylko w EVRF2007
+            if params["WIDTH"] > 5:
+                data[:, xs > 300] = 0  # puste miejsce przy zbyt dużym zapytaniu
+        else:
+            data += 7
+            data[:, xs > 300] = 0
+        return SimpleNamespace(content=geotiff(data, box), text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(sources.requests.Session, "get", fake_get)
+    required = np.ones(GRID.shape, bool)
+    terrain = sources.gugik_terrain(
+        GRID, tmp_path, required, tile_cells=20, small_cells=5, min_cells=5
+    )
+    assert np.isfinite(terrain).all()
+    assert np.allclose(np.delete(terrain, range(20, 30), 1), np.delete(EXPECTED, range(20, 30), 1))
+    assert np.allclose(terrain[:, 20:30] - EXPECTED[:, 20:30], terrain[0, 20] - EXPECTED[0, 20])
+    assert terrain[0, 20] - EXPECTED[0, 20] in (0, 7)  # 7, gdy warstwy nie mają części wspólnej
 
 
 def test_zip_member_is_fetched_by_range_and_verified(tmp_path, monkeypatch):
