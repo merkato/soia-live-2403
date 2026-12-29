@@ -1,0 +1,16 @@
+{$SOIA_DOMAIN} {
+	basic_auth {
+		{$SOIA_USER} {$SOIA_PASSWORD_HASH}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Robots-Tag noindex
+	}
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy app:8000
+}

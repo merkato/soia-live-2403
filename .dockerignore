@@ -11,3 +11,5 @@ data/releases
 data/quickstart-2026.05
 publication/archive
 publication/source
+data/live
+deploy/.env

@@ -39,7 +39,48 @@ def _parser() -> argparse.ArgumentParser:
     full.add_argument("--config", type=Path, required=True)
     full.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
     full.add_argument("--force", action="store_true")
+
+    live = commands.add_parser("live", help="interaktywny model jednego powiatu")
+    live_commands = live.add_subparsers(dest="live_command", required=True)
+    prepare = live_commands.add_parser("prepare", help="przygotuj dane powiatu")
+    prepare.add_argument("--teryt", default="2403")
+    prepare.add_argument("--release", default=DATA_RELEASE)
+    prepare.add_argument("--manifest", type=Path, default=Path("data/manifests/data-manifest.json"))
+    prepare.add_argument("--data-dir", type=Path, default=Path("data"))
+    prepare.add_argument("--output", type=Path, help="domyślnie DATA_DIR/live/TERYT")
+    prepare.add_argument("--terrain", choices=["auto", "gugik", "copernicus"], default="auto")
+    serve = live_commands.add_parser("serve", help="uruchom interfejs WWW")
+    serve.add_argument("--data", type=Path, default=Path("data/live/2403"))
+    serve.add_argument("--state", type=Path, default=Path("outputs/live-state"))
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8000)
     return parser
+
+
+def _live(args: argparse.Namespace) -> None:
+    try:
+        if args.live_command == "serve":
+            import uvicorn
+
+            from .live.app import create_app
+
+            uvicorn.run(create_app(args.data, args.state), host=args.host, port=args.port)
+            return
+        from .live.prepare import prepare
+    except ImportError as error:
+        raise RuntimeError(f"brak zależności ({error.name}); zainstaluj dodatek 'live'") from error
+    manifest = load_manifest(args.manifest)
+    if str(manifest.get("release")) != args.release:
+        raise ReleaseError(f"Manifest opisuje wydanie {manifest.get('release')}, nie {args.release}")
+    result = prepare(
+        args.teryt,
+        data_root=fetch_release(manifest, args.data_dir, role="quickstart", force=False),
+        manifest_path=args.manifest,
+        cache=args.data_dir / "cache/live",
+        output=args.output or args.data_dir / "live" / args.teryt,
+        terrain_source=args.terrain,
+    )
+    print(json.dumps(result, ensure_ascii=False))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -69,6 +110,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "output": str(args.output.resolve()),
                 "metrics": result.metrics,
             }, ensure_ascii=False))
+        elif args.command == "live":
+            _live(args)
         else:
             config = load_pipeline_config(args.config)
             data_config = config.get("data")

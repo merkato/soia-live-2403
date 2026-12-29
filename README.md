@@ -38,6 +38,8 @@ gminy wskazanej kodem TERYT.
 - [Wnioski z realizacji](publication/analiza-kierunkowa.md#wnioski-z-realizacji)
 - [Raport JST w 10 minut (instrukcja generowania raportów)](docs/tutorials/raport-jst-w-10-minut.md)
 - [Aktualizacja własnej inwentaryzacji](docs/how-to/aktualizacja-inwentaryzacji.md)
+- [Interaktywny model powiatu (SOIA live)](docs/how-to/model-interaktywny-powiatu.md)
+- [Model terenowy powiatu](docs/explanation/model-terenowy-powiatu.md)
 - [Metodyka V9-V13](docs/explanation/metodyka-v9-v13.md)
 - [Komendy, schematy i artefakty](docs/reference/interfejs-cli-i-dane.md)
 - [Katalog warstw GIS V9-V13](docs/reference/warstwy-gis.md)

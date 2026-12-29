@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12.11"
-      - run: uv sync --frozen --extra dev
+      - run: uv sync --frozen --extra dev --extra live
       - run: uv run pytest
       - run: uv run python tools/build_pages.py --output build/pages
       - run: test -s build/pages/index.html
@@ -32,6 +32,8 @@ jobs:
       - uses: actions/checkout@v6
       - run: docker build --tag soia-analiza-zasiegu:ci .
       - run: docker run --rm soia-analiza-zasiegu:ci --help
+      - run: docker build --file deploy/Dockerfile.live --tag soia-live:ci .
+      - run: docker run --rm soia-live:ci serve --help
       - run: python tools/create_ci_fixture.py .ci-data
       - name: Generate example Markdown, PDF, maps, tables and GeoPackage
         run: >-

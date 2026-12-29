@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>SOIA live</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<aside>
+  <header>
+    <h1 id="title">SOIA live</h1>
+    <p id="subtitle">Wczytywanie danych…</p>
+  </header>
+
+  <section aria-live="polite">
+    <div class="row">
+      <label for="threshold">Ludność w zasięgu</label>
+      <select id="threshold">
+        <option value="65">≥ 65 dB(A)</option>
+        <option value="70">≥ 70 dB(A)</option>
+        <option value="75">≥ 75 dB(A)</option>
+      </select>
+    </div>
+    <p class="hero"><span id="pct">–</span> <span id="delta" class="delta"></span></p>
+    <p id="people" class="muted"></p>
+    <p id="v10" class="muted"></p>
+  </section>
+
+  <section>
+    <h2>Nowa syrena</h2>
+    <div class="row">
+      <label>Moc <select id="new-power">
+        <option value="300">300 W</option><option value="600" selected>600 W</option>
+        <option value="900">900 W</option><option value="1200">1200 W</option>
+      </select></label>
+      <label>Wysokość <input id="new-height" type="number" min="3" max="30" step="0.5" value="12"> m</label>
+    </div>
+    <button id="add" class="primary" aria-pressed="false">Wskaż miejsce na mapie</button>
+    <label class="check"><input type="checkbox" id="show-proposals" checked> <span id="proposals-label">Pokaż propozycje z analizy krajowej</span></label>
+  </section>
+
+  <section>
+    <div class="row"><h2>Zmiany <span id="change-count"></span></h2><button id="reset" class="link" hidden>Cofnij wszystkie</button></div>
+    <ul id="changes"></ul>
+    <p id="no-changes" class="muted">Kliknij syrenę, aby ją wyłączyć lub zmienić jej parametry.</p>
+    <div class="buttons">
+      <button id="save">Zapisz i kopiuj link</button>
+      <button id="export">Eksport CSV</button>
+      <button id="import">Import CSV</button>
+      <input id="file" type="file" accept=".csv,text/csv" hidden>
+    </div>
+  </section>
+
+  <section>
+    <h2>Gminy</h2>
+    <table>
+      <thead><tr><th>Gmina</th><th>W zasięgu</th><th>Zmiana, os.</th></tr></thead>
+      <tbody id="gminy"></tbody>
+    </table>
+  </section>
+
+  <footer>
+    <p>Model planistyczny, nie pomiar. Lokalizacja wymaga sprawdzenia w terenie.</p>
+    <details><summary>Dane i źródła</summary><ul id="sources"></ul></details>
+  </footer>
+</aside>
+<main>
+  <div id="map"></div>
+  <div id="layers" role="group" aria-label="Warstwa mapy">
+    <button data-layer="coverage" aria-pressed="true">Zasięg</button>
+    <button data-layer="diff" aria-pressed="false">Zmiana</button>
+    <button data-layer="redundancy" aria-pressed="false">Liczba syren</button>
+    <button data-layer="v10" aria-pressed="false">Model krajowy V10</button>
+  </div>
+  <div id="legend"></div>
+  <div id="toast" role="status"></div>
+</main>
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+FROM python:3.12.11-slim-bookworm
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libexpat1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir uv==0.8.14
+WORKDIR /opt/soia
+ENV UV_PROJECT_ENVIRONMENT=/opt/soia/.venv \
+    UV_LINK_MODE=copy \
+    PATH=/opt/soia/.venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    NUMBA_CACHE_DIR=/var/cache/numba
+COPY pyproject.toml uv.lock README.md LICENSE ./
+RUN uv sync --frozen --no-dev --extra live --no-install-project
+COPY src ./src
+COPY data/manifests ./data/manifests
+RUN uv sync --frozen --no-dev --extra live --no-editable \
+    && useradd --uid 10001 --create-home soia \
+    && install -d -o soia /data /state /var/cache/numba
+USER soia
+VOLUME ["/data", "/state"]
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
+    CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health')"]
+ENTRYPOINT ["soia", "live"]
+CMD ["serve", "--host", "0.0.0.0", "--data", "/data/live/2403", "--state", "/state"]

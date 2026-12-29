@@ -1,0 +1,311 @@
+"""Przeliczanie scenariuszy: suma zasięgów syren, ludność, porównanie z bazą."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+from numba import njit
+from PIL import Image
+from pyproj import Transformer
+
+from soia.inventory import InventoryUpdateError
+
+from .acoustics import (
+    AcousticParams,
+    Footprint,
+    compute_footprint,
+    decode_level,
+    encode_level,
+    profile_for_power,
+)
+from .dataset import Dataset
+
+THRESHOLDS = (65, 70, 75)
+FOOTPRINT_CACHE = 2000
+SCENARIO_CACHE = 24
+EDITABLE = ("lat", "lon", "moc_w", "wysokosc_nad_terenem_m", "rodzaj_syreny")
+
+
+@njit(cache=True, nogil=True)
+def _merge(best, count, levels, row0, col0, threshold):
+    for r in range(levels.shape[0]):
+        for c in range(levels.shape[1]):
+            v = levels[r, c]
+            if v > best[row0 + r, col0 + c]:
+                best[row0 + r, col0 + c] = v
+            if v >= threshold:
+                count[row0 + r, col0 + c] += 1
+
+
+@njit(cache=True, nogil=True)
+def _exclusive(count, levels, population, row0, col0, threshold):
+    total = 0.0
+    for r in range(levels.shape[0]):
+        for c in range(levels.shape[1]):
+            if levels[r, c] >= threshold and count[row0 + r, col0 + c] == 1:
+                total += population[row0 + r, col0 + c]
+    return total
+
+
+@dataclass
+class Result:
+    key: str
+    best: np.ndarray
+    count: np.ndarray
+    summary: dict[str, Any]
+
+
+class Engine:
+    def __init__(self, dataset: Dataset, params: AcousticParams | None = None):
+        self.data = dataset
+        self.params = params or AcousticParams()
+        self.mask = dataset.mask
+        self.codes = {t: encode_level(t) for t in THRESHOLDS}
+        self._to_2180 = Transformer.from_crs(4326, 2180, always_xy=True)
+        self._footprints: OrderedDict[tuple, Footprint] = OrderedDict()
+        self._results: OrderedDict[str, Result] = OrderedDict()
+        # Pula wątków Numby nie jest reentrantna, a żądania HTTP są współbieżne.
+        self._compute_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self.by_ref = {siren["nr_ref"]: siren for siren in dataset.sirens}
+        self.bounds, self._pixel_index = self._web_mercator_index()
+        self.v10_population = self._population_by_class(
+            {t: dataset.v10_class >= t for t in THRESHOLDS}
+        )
+        self.baseline = self.evaluate([])
+
+    # -- zasięgi pojedynczych syren -------------------------------------------------
+
+    def project(self, lon: float, lat: float) -> tuple[float, float]:
+        return self._to_2180.transform(lon, lat)
+
+    def footprint(self, siren: dict[str, Any]) -> Footprint:
+        x, y = self.project(float(siren["lon"]), float(siren["lat"]))
+        height = float(siren["wysokosc_nad_terenem_m"])
+        key = (round(x, 1), round(y, 1), height, profile_for_power(float(siren["moc_w"])))
+        with self._cache_lock:
+            if key in self._footprints:
+                self._footprints.move_to_end(key)
+                return self._footprints[key]
+        with self._compute_lock:
+            footprint = compute_footprint(
+                x=x, y=y, height_m=height, power_w=key[3],
+                terrain=self.data.terrain, forest=self.data.forest, built=self.data.built,
+                terrain_origin=self.data.surface_grid.origin,
+                terrain_cell=self.data.surface_grid.cell,
+                mask=self.mask, grid_origin=self.data.grid.origin,
+                grid_cell=self.data.grid.cell, params=self.params,
+            )
+        with self._cache_lock:
+            self._footprints[key] = footprint
+            while len(self._footprints) > FOOTPRINT_CACHE:
+                self._footprints.popitem(last=False)
+        return footprint
+
+    # -- scenariusze ----------------------------------------------------------------
+
+    def gmina_at(self, lon: float, lat: float) -> dict[str, str] | None:
+        cell = self.data.grid.index(*self.project(lon, lat))
+        code = int(self.data.gmina[cell]) if cell else 0
+        return self.data.meta["gminy"][code - 1] if code else None
+
+    def apply(self, operations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Nakłada operacje add/update/disable i zwraca aktywne syreny scenariusza."""
+        active = {ref: siren for ref, siren in self.by_ref.items()}
+        seen: set[str] = set()
+        for op in operations:
+            ref = op["nr_ref"]
+            if ref in seen:
+                raise InventoryUpdateError(f"{ref}: więcej niż jedna operacja")
+            seen.add(ref)
+            if op["operation"] == "add":
+                if ref in self.by_ref:
+                    raise InventoryUpdateError(f"{ref}: rekord już istnieje")
+                missing = [name for name in EDITABLE[:4] if op.get(name) is None]
+                if missing:
+                    raise InventoryUpdateError(f"{ref}: brak pól {', '.join(missing)}")
+                if self.gmina_at(op["lon"], op["lat"]) is None:
+                    raise InventoryUpdateError(f"{ref}: lokalizacja poza powiatem")
+                active[ref] = op
+            elif ref not in self.by_ref:
+                raise InventoryUpdateError(f"{ref}: rekord nie istnieje")
+            elif op["operation"] == "disable":
+                del active[ref]
+            else:
+                changes = {k: op[k] for k in EDITABLE if op.get(k) is not None}
+                if not changes:
+                    raise InventoryUpdateError(f"{ref}: update nie zawiera zmian")
+                active[ref] = {**self.by_ref[ref], **changes}
+                x, y = self.project(float(active[ref]["lon"]), float(active[ref]["lat"]))
+                if self.data.surface_grid.index(x, y) is None:
+                    raise InventoryUpdateError(f"{ref}: lokalizacja poza obszarem danych")
+        return list(active.values())
+
+    @staticmethod
+    def scenario_key(operations: list[dict[str, Any]]) -> str:
+        fields = ("operation", "nr_ref", *EDITABLE[:4])
+        normal = sorted([str(op.get(f)) for f in fields] for op in operations)
+        return hashlib.sha256(json.dumps(normal).encode()).hexdigest()[:20]
+
+    def evaluate(self, operations: list[dict[str, Any]]) -> Result:
+        key = self.scenario_key(operations)
+        cached = self.result(key)
+        if cached:
+            return cached
+        active = self.apply(operations)
+        threshold = self.codes[THRESHOLDS[0]]
+        best = np.zeros(self.data.grid.shape, dtype=np.uint8)
+        count = np.zeros(self.data.grid.shape, dtype=np.uint16)
+        footprints = [(siren["nr_ref"], self.footprint(siren)) for siren in active]
+        for _, fp in footprints:
+            _merge(best, count, fp.levels, fp.row0, fp.col0, threshold)
+        only = {
+            ref: round(_exclusive(
+                count, fp.levels, self.data.population, fp.row0, fp.col0, threshold
+            ))
+            for ref, fp in footprints
+        }
+        population = self._population_by_class({t: best >= self.codes[t] for t in THRESHOLDS})
+        base = getattr(self, "baseline", None)
+        summary = {
+            "key": key,
+            "active_sirens": len(active),
+            "population": population,
+            "baseline": base.summary["population"] if base else population,
+            "only_covered_by": only,
+        }
+        result = Result(key, best, count, summary)
+        with self._cache_lock:
+            self._results[key] = result
+            while len(self._results) > SCENARIO_CACHE:
+                self._results.popitem(last=False)
+        return result
+
+    def result(self, key: str) -> Result | None:
+        base = getattr(self, "baseline", None)
+        if base and key == base.key:
+            return base
+        with self._cache_lock:
+            if key in self._results:
+                self._results.move_to_end(key)
+                return self._results[key]
+        return None
+
+    def _population_by_class(self, covered: dict[int, np.ndarray]) -> list[dict[str, Any]]:
+        gminy = self.data.meta["gminy"]
+        zones = self.data.gmina.ravel()
+        pop = self.data.population.ravel()
+        size = len(gminy) + 1
+
+        def zonal(mask: np.ndarray | None) -> np.ndarray:
+            weights = pop if mask is None else pop * mask.ravel()
+            return np.bincount(zones, weights=weights, minlength=size)[1:]
+
+        columns = {"total": zonal(None), **{f"ge{t}": zonal(m) for t, m in covered.items()}}
+        rows = [
+            {**gmina, **{name: round(float(values[i])) for name, values in columns.items()}}
+            for i, gmina in enumerate(gminy)
+        ]
+        powiat = {name: round(float(values.sum())) for name, values in columns.items()}
+        return [{"teryt": self.data.meta["teryt"], "nazwa": self.data.meta["nazwa"], **powiat}, *rows]
+
+    # -- zapytanie punktowe -----------------------------------------------------------
+
+    def point(self, lon: float, lat: float, operations: list[dict[str, Any]]) -> dict[str, Any]:
+        x, y = self.project(lon, lat)
+        cell = self.data.grid.index(x, y)
+        if cell is None or not self.mask[cell]:
+            raise InventoryUpdateError("Punkt leży poza powiatem")
+        row, col = cell
+        heard = []
+        for siren in self.apply(operations):
+            fp = self.footprint(siren)
+            r, c = row - fp.row0, col - fp.col0
+            if 0 <= r < fp.levels.shape[0] and 0 <= c < fp.levels.shape[1] and fp.levels[r, c]:
+                sx, sy = self.project(float(siren["lon"]), float(siren["lat"]))
+                heard.append({
+                    "nr_ref": siren["nr_ref"],
+                    "db": float(decode_level(fp.levels[r, c])),
+                    "distance_m": round(float(np.hypot(sx - x, sy - y))),
+                })
+        surface = self.data.surface_grid.index(x, y)
+        return {
+            "gmina": self.gmina_at(lon, lat),
+            "elevation_m": round(float(self.data.terrain[surface]), 1),
+            "v10_class": int(self.data.v10_class[cell]),
+            "sirens": sorted(heard, key=lambda item: -item["db"])[:8],
+        }
+
+    # -- obrazy -------------------------------------------------------------------------
+
+    def _web_mercator_index(self) -> tuple[list[list[float]], np.ndarray]:
+        """Indeks komórki siatki dla każdego piksela obrazu w EPSG:3857."""
+        grid = self.data.grid
+        forward = Transformer.from_crs(2180, 3857, always_xy=True)
+        minx, miny, maxx, maxy = forward.transform_bounds(*grid.bounds)
+        lat = Transformer.from_crs(3857, 4326, always_xy=True)
+        west, south = lat.transform(minx, miny)
+        east, north = lat.transform(maxx, maxy)
+        size = grid.cell / np.cos(np.radians((south + north) / 2))
+        width, height = int((maxx - minx) / size), int((maxy - miny) / size)
+        xs = minx + (np.arange(width) + 0.5) * (maxx - minx) / width
+        ys = maxy - (np.arange(height) + 0.5) * (maxy - miny) / height
+        px, py = Transformer.from_crs(3857, 2180, always_xy=True).transform(*np.meshgrid(xs, ys))
+        cols = np.floor((px - grid.x0) / grid.cell).astype(np.int64)
+        rows = np.floor((grid.y0 - py) / grid.cell).astype(np.int64)
+        inside = (cols >= 0) & (cols < grid.cols) & (rows >= 0) & (rows < grid.rows)
+        # Ostatni indeks wskazuje dodatkową, przezroczystą komórkę.
+        index = np.where(inside, rows * grid.cols + cols, grid.rows * grid.cols)
+        return [[south, west], [north, east]], index.astype(np.int32)
+
+    def _png(self, classes: np.ndarray, colors: list[tuple[int, int, int, int]]) -> bytes:
+        values = np.append(classes.ravel(), 0).astype(np.uint8)[self._pixel_index]
+        image = Image.fromarray(values)
+        image.putpalette([channel for color in colors for channel in color[:3]])
+        buffer = io.BytesIO()
+        image.save(
+            buffer, format="PNG", compress_level=1,
+            transparency=bytes(color[3] for color in colors),
+        )
+        return buffer.getvalue()
+
+    def render(self, result: Result, layer: str) -> bytes:
+        clear = (0, 0, 0, 0)
+        outside = (120, 30, 40, 90)
+        if layer in ("coverage", "v10"):
+            classes = np.zeros(self.data.grid.shape, np.uint8)
+            classes[self.mask] = 1
+            for i, t in enumerate(THRESHOLDS):
+                hit = (
+                    result.best >= self.codes[t] if layer == "coverage"
+                    else self.data.v10_class >= t
+                )
+                classes[hit & self.mask] = i + 2
+            return self._png(classes, [
+                clear, outside, (134, 182, 239, 130), (57, 135, 229, 140), (24, 79, 149, 150),
+            ])
+        if layer == "diff":
+            t = self.codes[THRESHOLDS[0]]
+            before, after = self.baseline.best >= t, result.best >= t
+            classes = np.zeros(self.data.grid.shape, np.uint8)
+            classes[before & after] = 1
+            classes[self.mask & ~before & ~after] = 2
+            classes[after & ~before] = 3
+            classes[before & ~after] = 4
+            return self._png(classes, [
+                clear, (90, 100, 115, 45), (90, 100, 115, 110), (0, 131, 0, 190), (235, 104, 52, 200),
+            ])
+        if layer == "redundancy":
+            classes = np.where(self.mask, np.minimum(result.count, 4) + 1, 0)
+            return self._png(classes, [
+                clear, outside, (250, 178, 25, 150), (134, 182, 239, 130),
+                (57, 135, 229, 140), (24, 79, 149, 150),
+            ])
+        raise KeyError(layer)

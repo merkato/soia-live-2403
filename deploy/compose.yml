@@ -1,0 +1,48 @@
+name: soia-live
+
+services:
+  app:
+    image: soia-live:1
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.live
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - data:/data
+      - state:/state
+      - numba:/var/cache/numba
+
+  # Jednorazowo: docker compose run --rm prepare
+  prepare:
+    image: soia-live:1
+    profiles: ["prepare"]
+    command: ["prepare", "--teryt", "2403", "--data-dir", "/data"]
+    volumes:
+      - data:/data
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      SOIA_DOMAIN: ${SOIA_DOMAIN:?ustaw SOIA_DOMAIN w pliku .env}
+      SOIA_USER: ${SOIA_USER:?ustaw SOIA_USER w pliku .env}
+      SOIA_PASSWORD_HASH: ${SOIA_PASSWORD_HASH:?ustaw SOIA_PASSWORD_HASH w pliku .env}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  data:
+  state:
+  numba:
+  caddy_data:
+  caddy_config:
