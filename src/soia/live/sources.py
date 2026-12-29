@@ -1,7 +1,7 @@
-"""Pobieranie danych wejściowych dla jednego powiatu.
+"""Pobieranie danych wejściowych dla powiatu lub kilku powiatów.
 
 Teren: NMT GUGiK (WCS, dane PZGiK) albo - gdy usługa jest niedostępna lub obszar
-leży poza Polską - Copernicus DEM GLO-30. Las i zabudowa w powiecie: BDOT10k,
+leży poza Polską - Copernicus DEM GLO-30. Las i zabudowa w powiatach: BDOT10k,
 w buforze ESA WorldCover 10 m i OpenStreetMap. Zabudowa
 i ludność: warstwy V11 z wydania krajowego.
 """
@@ -16,11 +16,13 @@ import tempfile
 import time
 import zipfile
 import zlib
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pyogrio
 import rasterio
 import requests
@@ -303,7 +305,7 @@ def gugik_terrain(grid: Grid, cache: Path, *, tile_m: float = GUGIK_TILE_M) -> n
     return out
 
 
-def bdot10k_frames(teryt: str, cache: Path, layers: dict[str, list[str]]) -> dict[str, Any]:
+def _bdot10k_package(teryt: str, cache: Path, layers: dict[str, list[str]]) -> dict[str, Any]:
     """Wybrane warstwy z paczki BDOT10k powiatu (EPSG:2180); brak warstwy w paczce to błąd."""
     try:
         package = _download(
@@ -317,7 +319,7 @@ def bdot10k_frames(teryt: str, cache: Path, layers: dict[str, list[str]]) -> dic
             suffix = f"__{layer}.xml"
             name = next((n for n in archive.namelist() if n.endswith(suffix)), None)
             if name is None:
-                raise SourceError(f"Paczka BDOT10k nie zawiera warstwy {layer}")
+                raise SourceError(f"Paczka BDOT10k {teryt} nie zawiera warstwy {layer}")
             path = Path(temporary) / f"{layer}.gml"
             with archive.open(name) as source, path.open("wb") as target:
                 shutil.copyfileobj(source, target, 1 << 20)
@@ -330,13 +332,29 @@ def bdot10k_frames(teryt: str, cache: Path, layers: dict[str, list[str]]) -> dic
     return frames
 
 
-def bdot10k_layers(teryt: str, cache: Path) -> tuple[Any, Any]:
-    """Las (z zagajnikami) i istniejące budynki powiatu z paczki BDOT10k."""
-    frames = bdot10k_frames(
-        teryt, cache, {"OT_PTLZ_A": ["rodzaj"], "OT_BUBD_A": ["kategoriaIstnienia"]}
-    )
-    if len(frames) < 2:
-        raise SourceError("BDOT10k: pusta warstwa lasu lub budynków; dane bez zmian")
+def bdot10k_frames(
+    codes: Sequence[str], cache: Path, layers: dict[str, list[str]], required: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Warstwy BDOT10k wszystkich powiatów zestawu; paczki sąsiadów nie powtarzają obiektów."""
+    packages = []
+    for code in codes:
+        package = _bdot10k_package(code, cache, layers)
+        missing = [layer for layer in required if layer not in package]
+        if missing:
+            raise SourceError(
+                f"BDOT10k {code}: pusta warstwa {', '.join(missing)}; dane bez zmian"
+            )
+        packages.append(package)
+    return {
+        layer: pd.concat([p[layer] for p in packages if layer in p], ignore_index=True)
+        for layer in layers if any(layer in p for p in packages)
+    }
+
+
+def bdot10k_layers(codes: Sequence[str], cache: Path) -> tuple[Any, Any]:
+    """Las (z zagajnikami) i istniejące budynki powiatów z paczek BDOT10k."""
+    layers = {"OT_PTLZ_A": ["rodzaj"], "OT_BUBD_A": ["kategoriaIstnienia"]}
+    frames = bdot10k_frames(codes, cache, layers, required=tuple(layers))
     trees, buildings = frames["OT_PTLZ_A"], frames["OT_BUBD_A"]
     return trees[trees["rodzaj"].isin(BDOT10K_FOREST)], standing(buildings)
 

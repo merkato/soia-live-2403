@@ -141,6 +141,8 @@ def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> F
         return {
             "teryt": meta["teryt"],
             "nazwa": meta["nazwa"],
+            "obszar": meta.get("obszar") or f"powiat {meta['nazwa']}",
+            "powiaty": meta.get("powiaty") or [{"teryt": meta["teryt"], "nazwa": meta["nazwa"]}],
             "sources": meta["sources"],
             "created": meta["created"],
             "cell_m": eng.data.grid.cell,

@@ -140,7 +140,7 @@ class Engine:
                 if missing:
                     raise InventoryUpdateError(f"{ref}: brak pól {', '.join(missing)}")
                 if self.gmina_at(op["lon"], op["lat"]) is None:
-                    raise InventoryUpdateError(f"{ref}: lokalizacja poza powiatem")
+                    raise InventoryUpdateError(f"{ref}: lokalizacja poza obszarem modelu")
                 active[ref] = op
             elif ref not in self.by_ref:
                 raise InventoryUpdateError(f"{ref}: rekord nie istnieje")
@@ -348,7 +348,7 @@ class Engine:
         x, y = self.project(lon, lat)
         cell = self.data.grid.index(x, y)
         if cell is None or not self.mask[cell]:
-            raise InventoryUpdateError("Punkt leży poza powiatem")
+            raise InventoryUpdateError("Punkt leży poza obszarem modelu")
         row, col = cell
         heard = []
         for siren in self.apply(operations):

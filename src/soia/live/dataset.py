@@ -1,4 +1,4 @@
-"""Zestaw danych jednego powiatu używany przez silnik interaktywny."""
+"""Zestaw danych powiatu lub kilku powiatów używany przez silnik interaktywny."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class Dataset:
     terrain: np.ndarray        # float32, m n.p.m.
     forest: np.ndarray         # uint8, 1 = las
     built: np.ndarray          # uint8, % powierzchni pod budynkami
-    gmina: np.ndarray          # uint8, 0 = poza powiatem, i = meta["gminy"][i-1]
+    gmina: np.ndarray          # uint8, 0 = poza obszarem, i = meta["gminy"][i-1]
     population: np.ndarray     # float32, mieszkańcy w komórce
     v10_class: np.ndarray      # uint8, opublikowana klasa pokrycia V10
     sirens: list[dict[str, Any]]
@@ -112,6 +112,11 @@ def save_dataset(dataset: Dataset, root: Path) -> None:
         (root / f"{name}.json").write_text(
             json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
         )
+
+
+def powiat_codes(meta: dict[str, Any]) -> list[str]:
+    """Kody powiatów zestawu; starsze zestawy mają tylko jeden, bez listy."""
+    return [item["teryt"] for item in meta.get("powiaty") or [meta]]
 
 
 def load_dataset(root: Path) -> Dataset:

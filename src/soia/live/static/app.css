@@ -46,6 +46,7 @@ button:disabled{opacity:.5;cursor:default}
 .siren-row small{color:var(--muted);text-align:right}
 table{width:100%;border-collapse:collapse;margin-top:6px}
 th{font-weight:500;color:var(--muted);font-size:13px;text-align:right}
+tbody th{font-weight:600;color:var(--ink);font-size:14px;padding:8px 0 4px;border-top:1px solid var(--line)}
 th:first-child{text-align:left}
 td{padding:4px 0;border-top:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
 td:first-child{text-align:left}

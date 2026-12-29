@@ -1,6 +1,6 @@
 # Interaktywny model powiatu (SOIA live)
 
-Aplikacja WWW dla jednego powiatu, domyślnie cieszyńskiego (`2403`). Pozwala
+Aplikacja WWW dla powiatu lub kilku sąsiednich powiatów, domyślnie cieszyńskiego (`2403`). Pozwala
 wyłączać i zmieniać istniejące syreny, dodawać nowe oraz włączać propozycje
 z analizy V13. Po każdej zmianie mapa i liczba mieszkańców przeliczają się od razu.
 
@@ -115,11 +115,40 @@ Cała aplikacja jest za hasłem. Zapisane scenariusze są w wolumenie `state`;
 kto ma hasło i link, może otworzyć scenariusz. Działa jeden proces aplikacji,
 bo wyniki scenariuszy są trzymane w jego pamięci.
 
-## Inny powiat albo nowe wydanie danych
+## Inny powiat, kilka powiatów albo nowe wydanie danych
 
 `soia live prepare --teryt KOD` buduje zestaw od zera. Pobiera ok. 2 GB
 i potrzebuje ok. 5 GB w `data/cache/live`. Wymaga instalacji
 `uv sync --extra live`.
+
+Sąsiednie powiaty można połączyć w jeden zestaw, np. miasto i otaczający je powiat:
+
+```bash
+soia live prepare --teryt 0261 0206 --name "KM PSP Jelenia Góra"
+```
+
+Zestaw trafia do `data/live/0206-0261`. Pozostałe polecenia wskazują go opcją `--data`:
+
+```bash
+soia live terrain --data data/live/0206-0261
+```
+
+```bash
+soia live cover --data data/live/0206-0261
+```
+
+```bash
+soia live models --data data/live/0206-0261
+```
+
+```bash
+soia live serve --data data/live/0206-0261
+```
+
+Syreny, luki i propozycje są wtedy liczone wspólnie, bez podziału na granicy powiatów.
+Tabela gmin pokazuje dodatkowo sumę każdego powiatu ziemskiego. Pokrycie terenu i zgodność
+zabudowy z BDOT10k są sprawdzane osobno dla każdego powiatu. Powiaty oddalone od siebie
+o więcej niż 20 km wymagają osobnych zestawów.
 
 ## Wymiana z raportem JST
 

@@ -40,10 +40,13 @@ def _parser() -> argparse.ArgumentParser:
     full.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
     full.add_argument("--force", action="store_true")
 
-    live = commands.add_parser("live", help="interaktywny model jednego powiatu")
+    live = commands.add_parser("live", help="interaktywny model powiatu lub kilku powiatów")
     live_commands = live.add_subparsers(dest="live_command", required=True)
     prepare = live_commands.add_parser("prepare", help="przygotuj dane powiatu")
-    prepare.add_argument("--teryt", default="2403")
+    prepare.add_argument(
+        "--teryt", nargs="+", default=["2403"], help="kod powiatu albo kilku sąsiednich powiatów"
+    )
+    prepare.add_argument("--name", help="nazwa obszaru w nagłówku, np. KM PSP Jelenia Góra")
     prepare.add_argument("--release", default=DATA_RELEASE)
     prepare.add_argument("--manifest", type=Path, default=Path("data/manifests/data-manifest.json"))
     prepare.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -82,6 +85,7 @@ def _live(args: argparse.Namespace) -> None:
         from .live.prepare import (
             add_national_models,
             check_sources,
+            dataset_code,
             prepare,
             replace_cover,
             replace_terrain,
@@ -104,7 +108,8 @@ def _live(args: argparse.Namespace) -> None:
         data_root=fetch_release(manifest, args.data_dir, role="quickstart", force=False),
         manifest_path=args.manifest,
         cache=args.data_dir / "cache/live",
-        output=args.output or args.data_dir / "live" / args.teryt,
+        output=args.output or args.data_dir / "live" / dataset_code(args.teryt),
+        name=args.name,
         terrain_source=args.terrain,
     )
     print(json.dumps(result, ensure_ascii=False))

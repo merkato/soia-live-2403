@@ -21,7 +21,8 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
    cieszyńskim. Do wyjaśnienia z właścicielem danych; nie usuwać samodzielnie.
 5. `soia live models` dodaje V10 z BDOT10k, metodę V13 i dobór miejsc dla wszystkich
    mieszkańców (`national.py`, `placement.py`). Po `prepare` uruchom `terrain`, `cover`, `models`.
-6. Następny etap: wspólny obszar KM PSP Jelenia Góra, powiaty 0261 i 0206. Ewidencja nie ma
-   kodów TERYT, a miasto zapisuje jako „m. Jelenia Góra”. Najpierw obsługa kilku powiatów
-   w `prepare`, potem osobne repozytorium.
+6. Następny etap: wspólny obszar KM PSP Jelenia Góra, powiaty 0261 i 0206. Kilka powiatów
+   w jednym zestawie już działa (`prepare --teryt 0261 0206 --name ...`, katalog
+   `data/live/0206-0261`), a paczki BDOT10k obu powiatów nie powtarzają obiektów. Pełny
+   `prepare` dla tego obszaru nie był jeszcze uruchomiony. Dalej: osobne repozytorium, potem dane.
 7. Wdrożenie na OVH: `deploy/compose.yml` (Caddy, HTTPS, hasło).

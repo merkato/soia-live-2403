@@ -101,9 +101,16 @@ function drawStats() {
   $("delta").className = `delta ${change > 0 ? "up" : "down"}`;
   $("people").textContent = `${nf.format(now[0][field])} z ${nf.format(now[0].total)} mieszkańców, poza zasięgiem ${nf.format(now[0].total - now[0][field])}`;
   $("v10").textContent = `Model krajowy V10 dla tych samych danych o ludności: ${pf.format(share(config.v10_population[0]))}%${summary.v10_bdot ? `, V10 z BDOT10k dla tego scenariusza: ${pf.format(share(summary.v10_bdot))}%` : ""}`;
-  $("gminy").innerHTML = now.slice(1).map((row, i) => {
-    const d = row[field] - base[i + 1][field];
-    return `<tr><td>${esc(row.nazwa)}</td><td>${pf.format(share(row))}%</td><td class="${d > 0 ? "up" : d < 0 ? "down" : ""}">${d ? signed(d) : "0"}</td></tr>`;
+  const line = (row, d, tag = "td") => `<tr><${tag}>${esc(row.nazwa)}</${tag}><td>${pf.format(share(row))}%</td><td class="${d > 0 ? "up" : d < 0 ? "down" : ""}">${d ? signed(d) : "0"}</td></tr>`;
+  const rows = now.slice(1).map((row, i) => ({ row, d: row[field] - base[i + 1][field] }));
+  const sum = (list, value) => list.reduce((total, item) => total + value(item), 0);
+  $("gminy").innerHTML = config.powiaty.map((powiat) => {
+    const own = config.powiaty.length > 1 ? rows.filter(({ row }) => row.teryt.startsWith(powiat.teryt)) : rows;
+    const lines = own.map(({ row, d }) => line(row, d)).join("");
+    // Suma powiatu ma sens tylko w zestawie kilku powiatów; miasto na prawach powiatu to jedna gmina.
+    if (config.powiaty.length === 1 || own.length < 2) return lines;
+    const total = { nazwa: `Powiat ${powiat.nazwa}`, total: sum(own, (o) => o.row.total), [field]: sum(own, (o) => o.row[field]) };
+    return line(total, sum(own, (o) => o.d), "th") + lines;
   }).join("");
 }
 
@@ -454,9 +461,9 @@ async function openSaved() {
 
 async function start() {
   config = await (await api("/api/config")).json();
-  document.title = `SOIA live: powiat ${config.nazwa}`;
-  $("title").textContent = `Zasięg syren: powiat ${config.nazwa}`;
-  $("subtitle").textContent = `TERYT ${config.teryt}, siatka ${nf.format(config.cell_m)} m, teren: ${config.terrain}`;
+  document.title = `SOIA live: ${config.obszar}`;
+  $("title").textContent = `Zasięg syren: ${config.obszar}`;
+  $("subtitle").textContent = `TERYT ${config.powiaty.map((p) => p.teryt).join(", ")}, siatka ${nf.format(config.cell_m)} m, teren: ${config.terrain}`;
   $("sources").innerHTML = config.sources.map((text) => `<li>${esc(text)}</li>`).join("");
   for (const siren of config.sirens) sirens.set(siren.nr_ref, siren);
 
