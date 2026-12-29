@@ -11,7 +11,7 @@ services:
     user: "0"
     working_dir: /work
     command: ["serve", "--host", "0.0.0.0", "--state", "/state"]
-    ports: ["127.0.0.1:8000:8000"]
+    ports: ["127.0.0.1:${SOIA_PORT:-8000}:8000"]
     volumes:
       - ../data:/work/data
       - state:/state

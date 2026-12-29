@@ -1,5 +1,6 @@
 :root{--ink:#17202b;--muted:#5b6675;--line:#dde2e8;--bg:#fff;--soft:#f4f6f8;--accent:#1c5cab;--good:#006300;--bad:#b3401a}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{height:100%;margin:0}
 body{display:grid;grid-template-columns:360px 1fr;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
 aside{overflow-y:auto;border-right:1px solid var(--line)}
@@ -30,6 +31,16 @@ button:disabled{opacity:.5;cursor:default}
 #changes li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
 #changes small{display:block;color:var(--muted)}
 #changes .link{flex:none}
+#siren-filter{width:100%;margin:8px 0;padding:6px 8px;border:1px solid #b9c1cb;border-radius:5px}
+#siren-list details{border-top:1px solid var(--line)}
+#siren-list summary{display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer}
+#siren-list summary::before{content:"▸";width:10px;color:var(--muted)}
+#siren-list details[open]>summary::before{content:"▾"}
+#siren-list summary span{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+.siren-row{display:flex;align-items:center;gap:8px;padding:3px 0 3px 18px}
+.siren-row button{border:0;padding:2px 0;background:none;text-align:left;flex:1}
+.siren-row button:hover{text-decoration:underline}
+.siren-row small{color:var(--muted);text-align:right}
 table{width:100%;border-collapse:collapse;margin-top:6px}
 th{font-weight:500;color:var(--muted);font-size:13px;text-align:right}
 th:first-child{text-align:left}

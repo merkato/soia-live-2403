@@ -1,0 +1,22 @@
+# Kontekst dla sesji Claude
+
+Interaktywny model zasięgu syren dla powiatu cieszyńskiego (2403), w `src/soia/live`.
+Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-zasiegu).
+
+- Uruchomienie na Windows: `powershell -ExecutionPolicy Bypass -File .\uruchom.ps1`
+- Instrukcja: `docs/how-to/model-interaktywny-powiatu.md`
+- Metoda i jej ograniczenia: `docs/explanation/model-terenowy-powiatu.md`
+- Testy: `uv sync --extra dev --extra live`, potem `uv run pytest` i `uv run ruff check src tests tools`
+
+## Stan i następne kroki
+
+1. Teren w `data/live/2403` pochodzi z Copernicus 30 m. `soia live terrain` podmienia go
+   na NMT GUGiK. Zapytanie WCS w `sources.gugik_terrain` nie było sprawdzone na żywej
+   usłudze, bo sesja w chmurze nie miała dostępu do Geoportalu. Zacznij od `soia live check`.
+   Po podmianie zatwierdź `data/live/2403`.
+2. BDOT10k nie jest podłączony. `check` pokazuje tylko, czy paczka powiatu jest dostępna.
+   Las i zabudowę należy z niej wziąć po obejrzeniu prawdziwego pliku.
+3. Model wymaga kalibracji pomiarami przy kilku syrenach.
+4. Syrena `SOiA-20260416-83861` ma w ewidencji gminę Słomniki, a współrzędne w powiecie
+   cieszyńskim. Do wyjaśnienia z właścicielem danych; nie usuwać samodzielnie.
+5. Wdrożenie na OVH: `deploy/compose.yml` (Caddy, HTTPS, hasło).

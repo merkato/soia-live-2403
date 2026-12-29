@@ -31,6 +31,19 @@ async function api(path, options = {}) {
 const post = (path, body, extra = {}) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...extra });
 const operations = () => [...ops.values()];
+const edits = new Map();        // zmienione parametry wyłączonych syren, do przywrócenia
+
+function setActive(ref, on) {
+  const op = ops.get(ref);
+  if (on && op?.operation === "disable") {
+    if (edits.has(ref)) ops.set(ref, edits.get(ref));
+    else ops.delete(ref);
+    edits.delete(ref);
+  } else if (!on && op?.operation !== "disable") {
+    if (op) edits.set(ref, op);
+    ops.set(ref, { operation: "disable", nr_ref: ref });
+  }
+}
 
 function toast(text) {
   $("toast").textContent = text;
@@ -46,12 +59,15 @@ async function refresh() {
   sessionStorage.setItem("soia-ops", JSON.stringify(operations()));
   drawMarkers();
   drawChanges();
+  drawSirenList();
   try {
     const next = await (await post("/api/scenario", { operations: operations() }, { signal: mine.signal })).json();
     if (mine !== controller) return;
     summary = next;
     drawOverlay();
     drawStats();
+    drawSirenList();
+    for (const marker of markers.values()) if (marker.isPopupOpen()) marker.getPopup().update();
   } catch (error) {
     if (error.name !== "AbortError") toast(error.message);
   }
@@ -159,7 +175,7 @@ function popup(ref) {
     node.onclick = () => { action(); map.closePopup(); refresh(); };
     buttons.append(node);
   };
-  if (off) button("Włącz ponownie", () => ops.delete(ref));
+  if (off) button("Włącz ponownie", () => setActive(ref, true));
   else {
     const [select, input] = [box.querySelector("select"), box.querySelector("input")];
     const edit = () => {
@@ -174,7 +190,7 @@ function popup(ref) {
     input.onchange = edit;
     if (added) button("Usuń", () => ops.delete(ref));
     else {
-      button("Wyłącz", () => ops.set(ref, { operation: "disable", nr_ref: ref }));
+      button("Wyłącz", () => setActive(ref, false));
       if (op) button("Przywróć", () => ops.delete(ref));
     }
   }
@@ -202,6 +218,74 @@ function drawChanges() {
   $("no-changes").hidden = ops.size > 0;
   $("reset").hidden = !ops.size;
   $("save").disabled = $("export").disabled = !ops.size;
+}
+
+// -- lista z włącznikami --------------------------------------------------------
+const siteGroups = new Map();   // nazwa grupy -> { box, summary, rows }
+
+function buildSirenList() {
+  const groups = new Map();
+  const gminy = new Set(config.v10_population.slice(1).map((row) => row.nazwa));
+  for (const siren of sirens.values()) {
+    // Współrzędne w powiecie, ale gmina z ewidencji spoza niego: prawdopodobny błąd danych.
+    const name = !siren.in_powiat ? "Sąsiednie powiaty" : gminy.has(siren.gmina) ? siren.gmina : `Do sprawdzenia: w ewidencji ${siren.gmina}`;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(siren.nr_ref);
+  }
+  const names = [...groups.keys()].sort((a, b) => (a === "Sąsiednie powiaty") - (b === "Sąsiednie powiaty") || a.localeCompare(b, "pl"));
+  for (const name of names) {
+    const details = document.createElement("details");
+    details.innerHTML = `<summary><input type="checkbox" aria-label="Wszystkie syreny: ${esc(name)}">${esc(name)}<span></span></summary>`;
+    const all = details.querySelector("input");
+    all.onclick = (event) => event.stopPropagation();
+    all.onchange = () => { for (const ref of groups.get(name)) setActive(ref, all.checked); refresh(); };
+    const rows = new Map();
+    for (const ref of groups.get(name)) {
+      const row = document.createElement("div");
+      row.className = "siren-row";
+      row.innerHTML = `<input type="checkbox" aria-label="Syrena ${esc(ref)}"><button title="Pokaż na mapie">${esc(ref.replace(/^SOiA-/, ""))}</button><small></small>`;
+      row.querySelector("input").onchange = (event) => { setActive(ref, event.target.checked); refresh(); };
+      row.querySelector("button").onclick = () => {
+        const item = current(ref);
+        map.setView([item.lat, item.lon], Math.max(map.getZoom(), 13));
+        markers.get(ref).openPopup();
+      };
+      rows.set(ref, row);
+      details.append(row);
+    }
+    siteGroups.set(name, { details, all, count: details.querySelector("summary span"), rows });
+    $("siren-list").append(details);
+  }
+}
+
+function drawSirenList() {
+  for (const { all, count, rows } of siteGroups.values()) {
+    let active = 0;
+    for (const [ref, row] of rows) {
+      const on = ops.get(ref)?.operation !== "disable";
+      active += on;
+      row.querySelector("input").checked = on;
+      const only = on ? summary?.only_covered_by[ref] : 0;
+      row.querySelector("small").textContent = `${nf.format(current(ref).moc_w)} W${only ? `, wyłącznie ${nf.format(only)} os.` : ""}`;
+    }
+    all.checked = active === rows.size;
+    all.indeterminate = active > 0 && active < rows.size;
+    count.textContent = `${active} z ${rows.size}`;
+  }
+}
+
+function filterSirens() {
+  const text = $("siren-filter").value.trim().toLocaleLowerCase("pl");
+  for (const [name, { details, rows }] of siteGroups) {
+    const whole = name.toLocaleLowerCase("pl").includes(text);
+    let shown = 0;
+    for (const [ref, row] of rows) {
+      row.hidden = !(whole || ref.toLocaleLowerCase("pl").includes(text));
+      shown += !row.hidden;
+    }
+    details.hidden = !shown;
+    if (text) details.open = !whole || shown < 12;
+  }
 }
 
 // -- dodawanie i odczyt punktu ---------------------------------------------------
@@ -240,6 +324,7 @@ async function mapClick({ latlng }) {
 // -- pliki i linki ---------------------------------------------------------------
 function loadOperations(list) {
   ops.clear();
+  edits.clear();
   for (const op of list) ops.set(op.nr_ref, op);
   // Marker dodanej syreny może zmienić rolę lub położenie, więc rysujemy od nowa.
   for (const marker of markers.values()) marker.remove();
@@ -300,6 +385,9 @@ async function start() {
   for (const siren of config.sirens) sirens.set(siren.nr_ref, siren);
   for (const item of config.proposals) proposals.set(item.nr_ref, item);
 
+  buildSirenList();
+  $("siren-filter").oninput = filterSirens;
+
   map = L.map("map", { zoomControl: true, preferCanvas: true });
   const geoportal = (service, name) => L.tileLayer.wms(`https://mapy.geoportal.gov.pl/wss/service/${service}`, { layers: name, format: "image/jpeg", version: "1.1.1", maxZoom: 19, attribution: "© GUGiK, geoportal.gov.pl" });
   const osm = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© autorzy OpenStreetMap" }).addTo(map);
@@ -319,7 +407,7 @@ async function start() {
   $("threshold").onchange = drawStats;
   $("add").onclick = () => setAdding(!adding);
   $("show-proposals").onchange = drawMarkers;
-  $("reset").onclick = () => { ops.clear(); refresh(); };
+  $("reset").onclick = () => { ops.clear(); edits.clear(); refresh(); };
   $("save").onclick = save;
   $("export").onclick = exportCsv;
   $("import").onclick = () => $("file").click();

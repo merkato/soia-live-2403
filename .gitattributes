@@ -13,3 +13,4 @@
 src/soia/generator.py whitespace=-trailing-space
 *.npz binary
 src/soia/live/static/vendor/** -text
+*.ps1 text eol=crlf

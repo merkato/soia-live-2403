@@ -9,7 +9,17 @@ Gotowe dane powiatu są w repozytorium, w `data/live/2403` (ok. 31 MB).
 ## Uruchomienie na własnym komputerze
 
 Wymagany jest Docker z Compose i ok. 8 GB wolnego dysku (obraz, warstwy
-budowania i pobrany model terenu). Polecenia uruchamia się w katalogu repozytorium.
+budowania i pobrany model terenu). Docker Desktop domyślnie trzyma obrazy na dysku C;
+miejsce zmienia się w Settings, Resources, Disk image location.
+
+W Windows jeden skrypt buduje obraz, próbuje podmienić teren na NMT GUGiK
+i otwiera aplikację w przeglądarce:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uruchom.ps1
+```
+
+To samo krok po kroku, w katalogu repozytorium:
 
 ```bash
 docker compose -f deploy/local.yml build
