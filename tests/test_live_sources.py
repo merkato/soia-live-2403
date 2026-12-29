@@ -68,8 +68,54 @@ def test_gugik_service_exception_is_reported(tmp_path, monkeypatch):
     reply = SimpleNamespace(content=b"<ServiceException/>", text="<ServiceException/>",
                             raise_for_status=lambda: None)
     monkeypatch.setattr(sources.requests.Session, "get", lambda *a, **k: reply)
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
     with pytest.raises(sources.SourceError, match="nie jest GeoTIFF"):
         sources.gugik_terrain(GRID, tmp_path)
+
+
+def gugik_stub(monkeypatch, fails):
+    """Usługa zrywająca połączenie, gdy `fails(params, box, numer)` jest prawdą."""
+    calls = []
+
+    def fake_get(self, url, timeout, params):
+        box = [float(v) for v in params["BBOX"].split(",")]
+        calls.append(params["WIDTH"])
+        if fails(params, box, len(calls)):
+            raise sources.requests.ConnectionError("Remote end closed connection")
+        xs = box[0] + (np.arange(params["WIDTH"]) + 0.5) * 10
+        content = geotiff(np.tile(xs - 480000 + 100, (params["HEIGHT"], 1)), box)
+        return SimpleNamespace(content=content, text="", raise_for_status=lambda: None)
+
+    monkeypatch.setattr(sources.requests.Session, "get", fake_get)
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    return calls
+
+
+EXPECTED = np.tile(np.arange(40) * 10 + 105, (30, 1))
+
+
+def test_gugik_splits_tiles_the_service_refuses(tmp_path, monkeypatch):
+    calls = gugik_stub(monkeypatch, lambda p, box, n: p["WIDTH"] > 10)
+    terrain = sources.gugik_terrain(GRID, tmp_path, tile_cells=20, min_cells=5)
+    assert np.array_equal(terrain, EXPECTED)
+    assert calls.count(20) == 2  # po pierwszym podziale nie próbuje już dużych
+    calls.clear()
+    sources.gugik_terrain(GRID, tmp_path, tile_cells=10, min_cells=5)
+    assert not calls  # wznowienie korzysta z zapisanych fragmentów
+
+
+def test_gugik_retries_a_dropped_connection(tmp_path, monkeypatch):
+    gugik_stub(monkeypatch, lambda p, box, n: n % 2 == 1)
+    assert np.array_equal(sources.gugik_terrain(GRID, tmp_path, tile_cells=20), EXPECTED)
+
+
+def test_gugik_distinguishes_gap_from_outage(tmp_path, monkeypatch):
+    gugik_stub(monkeypatch, lambda p, box, n: box[0] >= 480300)
+    terrain = sources.gugik_terrain(GRID, tmp_path / "a", tile_cells=10, min_cells=10)
+    assert np.isnan(terrain[:, 30:]).all() and np.array_equal(terrain[:, :30], EXPECTED[:, :30])
+    gugik_stub(monkeypatch, lambda p, box, n: n > 3)
+    with pytest.raises(sources.SourceError, match="dokończy resztę"):
+        sources.gugik_terrain(GRID, tmp_path / "b", tile_cells=10, min_cells=10)
 
 
 def test_zip_member_is_fetched_by_range_and_verified(tmp_path, monkeypatch):

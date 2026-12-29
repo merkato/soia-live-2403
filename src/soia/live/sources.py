@@ -11,6 +11,7 @@ import io
 import math
 import os
 import shutil
+import time
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -224,41 +225,120 @@ def copernicus_surface(grid: Grid, cache: Path) -> np.ndarray:
     return surface
 
 
-def gugik_terrain(grid: Grid, cache: Path, *, tile_cells: int = 1000) -> np.ndarray:
-    """NMT GUGiK przepróbkowany przez usługę WCS do rozdzielczości siatki."""
+def _gugik_tile(session: requests.Session, grid: Grid, box: tuple[int, int, int, int],
+                cache: Path, *, refresh: bool = False) -> np.ndarray:
+    """Jeden fragment NMT; `box` to wiersz, kolumna, liczba wierszy i kolumn siatki."""
+    r0, c0, rows, cols = box
+    west, north = grid.x0 + c0 * grid.cell, grid.y0 - r0 * grid.cell
+    bounds = (west, north - rows * grid.cell, west + cols * grid.cell, north)
+    path = cache / f"nmt_{grid.cell:g}_{west:.0f}_{north:.0f}_{cols}x{rows}.tif"
+    if refresh or not path.exists():
+        try:
+            response = session.get(GUGIK_NMT_WCS, timeout=90, params={
+                "SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
+                "COVERAGE": GUGIK_COVERAGE, "FORMAT": "image/tiff",
+                "CRS": "EPSG:2180", "RESPONSE_CRS": "EPSG:2180",
+                "BBOX": ",".join(f"{value:.2f}" for value in bounds),
+                "WIDTH": cols, "HEIGHT": rows,
+            })
+            response.raise_for_status()
+        except requests.RequestException as error:
+            raise SourceError(f"NMT GUGiK niedostępny: {error}") from error
+        if response.content[:4] not in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+            raise SourceError(f"NMT GUGiK: odpowiedź nie jest GeoTIFF: {response.text[:200]}")
+        partial = path.with_suffix(f".{os.getpid()}.part")
+        partial.write_bytes(response.content)
+        partial.replace(path)
+    try:
+        with rasterio.open(path) as src:
+            data, nodata = src.read(1).astype(np.float32), src.nodata
+    except rasterio.errors.RasterioError as error:
+        path.unlink()
+        raise SourceError(f"NMT GUGiK: uszkodzony plik: {error}") from error
+    if data.shape != (rows, cols):
+        path.unlink()
+        raise SourceError(f"NMT GUGiK: nieoczekiwany rozmiar {data.shape}")
+    if nodata is not None:
+        data[data == nodata] = np.nan
+    # Poza zasięgiem danych usługa zwraca zero albo duże wartości ujemne.
+    data[(data == 0) | (data < -10)] = np.nan
+    return data
+
+
+def gugik_terrain(
+    grid: Grid, cache: Path, *, tile_cells: int = 500, min_cells: int = 125
+) -> np.ndarray:
+    """NMT GUGiK przepróbkowany przez usługę WCS do rozdzielczości siatki.
+
+    Usługa zrywa połączenie przy dużych obszarach, dlatego nieudany fragment jest
+    ponawiany, a potem dzielony. Pobrane fragmenty zostają w `cache`, więc ponowne
+    uruchomienie kontynuuje pracę.
+    """
     out = np.full(grid.shape, np.nan, dtype=np.float32)
     session = requests.Session()
+    session.headers["Connection"] = "close"  # serwer zamyka bezczynne połączenia
     cache.mkdir(parents=True, exist_ok=True)
-    for r0 in range(0, grid.rows, tile_cells):
-        for c0 in range(0, grid.cols, tile_cells):
-            rows, cols = min(tile_cells, grid.rows - r0), min(tile_cells, grid.cols - c0)
-            west, north = grid.x0 + c0 * grid.cell, grid.y0 - r0 * grid.cell
-            box = (west, north - rows * grid.cell, west + cols * grid.cell, north)
-            path = cache / f"nmt_{grid.cell:g}_{box[0]:.0f}_{box[3]:.0f}_{cols}x{rows}.tif"
-            if not path.exists():
+    good: tuple[int, int, int, int] | None = None
+    size, done, shown, gaps = tile_cells, 0, 0, 0
+
+    def fetch(box: tuple[int, int, int, int]) -> None:
+        nonlocal good, size, done, shown, gaps
+        r0, c0, rows, cols = box
+        side = max(rows, cols)
+        pauses = (2, 10, 30) if side <= min_cells else (2,)
+        data = None
+        if side <= size:
+            for pause in (*pauses, None):
                 try:
-                    response = session.get(GUGIK_NMT_WCS, timeout=120, params={
-                        "SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
-                        "COVERAGE": GUGIK_COVERAGE, "FORMAT": "image/tiff",
-                        "CRS": "EPSG:2180", "RESPONSE_CRS": "EPSG:2180",
-                        "BBOX": ",".join(f"{value:.2f}" for value in box),
-                        "WIDTH": cols, "HEIGHT": rows,
-                    })
-                    response.raise_for_status()
-                except requests.RequestException as error:
-                    raise SourceError(f"NMT GUGiK niedostępny: {error}") from error
-                if response.content[:4] not in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
-                    raise SourceError(f"NMT GUGiK: odpowiedź nie jest GeoTIFF: {response.text[:200]}")
-                path.write_bytes(response.content)
-            with rasterio.open(path) as src:
-                data = src.read(1).astype(np.float32)
-                if data.shape != (rows, cols):
-                    raise SourceError(f"NMT GUGiK: nieoczekiwany rozmiar {data.shape}")
-                if src.nodata is not None:
-                    data[data == src.nodata] = np.nan
-            # Poza zasięgiem danych usługa zwraca zero albo duże wartości ujemne.
-            data[(data == 0) | (data < -10)] = np.nan
+                    data = _gugik_tile(session, grid, box, cache)
+                    break
+                except SourceError as failure:
+                    error = failure
+                    if pause is not None:
+                        time.sleep(pause)
+        if data is None and side > min_cells:
+            half = math.ceil(side / 2)
+            before = good
+            for r in range(r0, r0 + rows, half):
+                for c in range(c0, c0 + cols, half):
+                    fetch((r, c, min(half, r0 + rows - r), min(half, c0 + cols - c)))
+            if good != before and half < size:
+                size = half
+                print(f"NMT GUGiK: mniejsze fragmenty, {half * grid.cell / 1000:g} km", flush=True)
+            return
+        if data is None:
+            # Pojedyncza luka (np. za granicą) czy awaria całej usługi? Rozstrzyga
+            # ponowne pobranie fragmentu, który wcześniej się udał.
+            if good is None:
+                raise error
+            try:
+                _gugik_tile(session, grid, good, cache, refresh=True)
+            except SourceError:
+                raise SourceError(
+                    f"{error}\nPobrane fragmenty są zapisane; ponowne uruchomienie dokończy resztę."
+                ) from error
+            gaps += 1
+        else:
+            good = box
             out[r0 : r0 + rows, c0 : c0 + cols] = data
+        done += rows * cols
+        percent = 100 * done // out.size
+        if percent >= shown + 5:
+            shown = percent
+            print(f"NMT GUGiK: {percent}%", flush=True)
+
+    boxes = [
+        (r, c, min(tile_cells, grid.rows - r), min(tile_cells, grid.cols - c))
+        for r in range(0, grid.rows, tile_cells)
+        for c in range(0, grid.cols, tile_cells)
+    ]
+    # Od środka: powiat na pewno leży w Polsce, a brzegi bufora mogą być za granicą.
+    boxes.sort(key=lambda b: math.hypot(b[0] + b[2] / 2 - grid.rows / 2,
+                                        b[1] + b[3] / 2 - grid.cols / 2))
+    for box in boxes:
+        fetch(box)
+    if gaps:
+        print(f"NMT GUGiK: {gaps} fragmentów bez danych, zostanie tam poprzedni teren", flush=True)
     return out
 
 
