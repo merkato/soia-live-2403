@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,17 @@ class Dataset:
         return self.gmina > 0
 
 
-_ARRAYS = ("terrain", "forest", "built", "gmina", "population", "v10_class")
+_ARRAYS = ("forest", "built", "gmina", "population", "v10_class")
+
+
+def _pack_terrain(terrain: np.ndarray) -> np.ndarray:
+    """Decymetry jako różnice między sąsiadami: plik jest kilka razy mniejszy."""
+    decimetres = np.round(terrain * 10).astype(np.int16)
+    return np.diff(decimetres, axis=1, prepend=np.int16(0))
+
+
+def _unpack_terrain(packed: np.ndarray) -> np.ndarray:
+    return np.cumsum(packed, axis=1, dtype=np.int16).astype(np.float32) / 10
 
 
 def save_dataset(dataset: Dataset, root: Path) -> None:
@@ -78,7 +88,11 @@ def save_dataset(dataset: Dataset, root: Path) -> None:
         "grid": dataset.grid.as_dict(),
         "surface_grid": dataset.surface_grid.as_dict(),
     }
-    np.savez_compressed(root / "rasters.npz", **{name: getattr(dataset, name) for name in _ARRAYS})
+    np.savez_compressed(
+        root / "rasters.npz",
+        terrain=_pack_terrain(dataset.terrain),
+        **{name: getattr(dataset, name) for name in _ARRAYS},
+    )
     for name, payload in (
         ("sirens", dataset.sirens),
         ("proposals", dataset.proposals),
@@ -104,6 +118,7 @@ def load_dataset(root: Path) -> Dataset:
         raise ValueError(f"Nieobsługiwana wersja danych powiatu: {meta['schema_version']}")
     with np.load(root / "rasters.npz") as archive:
         arrays = {name: archive[name] for name in _ARRAYS}
+        arrays["terrain"] = _unpack_terrain(archive["terrain"])
     return Dataset(
         meta=meta,
         grid=Grid(**meta["grid"]),

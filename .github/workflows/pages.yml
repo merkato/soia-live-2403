@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.repository == 'KGPSP/soia-analiza-zasiegu'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6

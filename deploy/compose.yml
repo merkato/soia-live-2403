@@ -12,17 +12,8 @@ services:
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     volumes:
-      - data:/data
       - state:/state
       - numba:/var/cache/numba
-
-  # Jednorazowo: docker compose run --rm prepare
-  prepare:
-    image: soia-live:1
-    profiles: ["prepare"]
-    command: ["prepare", "--teryt", "2403", "--data-dir", "/data"]
-    volumes:
-      - data:/data
 
   caddy:
     image: caddy:2.10-alpine
@@ -41,7 +32,6 @@ services:
       - caddy_config:/config
 
 volumes:
-  data:
   state:
   numba:
   caddy_data:

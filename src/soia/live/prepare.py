@@ -21,10 +21,12 @@ from soia.release import load_manifest
 from soia.teryt import parse_teryt
 
 from . import sources
-from .dataset import Dataset, Grid, save_dataset
+from .dataset import Dataset, Grid, load_dataset, save_dataset
 
 BUFFER_M = 10_000.0  # większy niż zasięg swobodny syreny 1200 W (9 487 m)
 PROPOSAL_HEIGHT_M = 12.0
+GUGIK_LABEL = "NMT GUGiK"
+GUGIK_NOTE = "Teren: NMT GUGiK (PZGiK); poza Polską Copernicus DEM GLO-30"
 
 
 def grid_for_bounds(bounds: tuple[float, float, float, float], cell: float, buffer: float) -> Grid:
@@ -139,11 +141,7 @@ def prepare(
     if terrain_source != "copernicus":
         try:
             terrain = sources.blend_terrain(sources.gugik_terrain(surface, cache), terrain)
-            terrain_label = "NMT GUGiK"
-            terrain_note = (
-                f"Teren: NMT GUGiK (PZGiK) próbkowany co {surface.cell:g} m; "
-                "poza Polską Copernicus DEM GLO-30"
-            )
+            terrain_label, terrain_note = GUGIK_LABEL, GUGIK_NOTE
         except sources.SourceError as error:
             if terrain_source == "gugik":
                 raise
@@ -209,4 +207,64 @@ def prepare(
         "population": round(float(population.sum())),
         "terrain": terrain_note,
         "terrain_range_m": [round(float(terrain.min())), round(float(terrain.max()))],
+    }
+
+
+def check_sources(root: Path, cache: Path) -> dict[str, Any]:
+    """Próba GUGiK na wycinku 2 km w środku powiatu, bez zmiany danych."""
+    dataset = load_dataset(root)
+    grid = dataset.surface_grid
+    rows, cols = np.nonzero(dataset.gmina)
+    x = dataset.grid.x0 + float(np.median(cols)) * dataset.grid.cell
+    y = dataset.grid.y0 - float(np.median(rows)) * dataset.grid.cell
+    row, col = grid.index(x, y)
+    n = round(2000 / grid.cell)
+    probe = Grid(grid.x0 + col * grid.cell, grid.y0 - row * grid.cell, grid.cell, n, n)
+    nmt = sources.gugik_terrain(probe, cache / "proba")
+    # Po podmianie terenu różnica jest bliska zera.
+    difference = nmt - dataset.terrain[row : row + n, col : col + n]
+    if not np.isfinite(difference).any():
+        raise sources.SourceError("NMT GUGiK nie zwrócił danych w środku powiatu")
+    median = float(np.nanmedian(difference))
+    return {
+        "nmt": "ok" if abs(median) < 30 else "podejrzana wysokość",
+        "pokrycie_procent": round(float(np.isfinite(nmt).mean()) * 100, 1),
+        "wysokosc_m": [round(float(np.nanmin(nmt)), 1), round(float(np.nanmax(nmt)), 1)],
+        "roznica_do_obecnego_terenu_m": round(median, 1),
+        "obecny_teren": dataset.meta["terrain"],
+        "bdot10k": sources.bdot10k_status(dataset.meta["teryt"]),
+    }
+
+
+def replace_terrain(root: Path, cache: Path) -> dict[str, Any]:
+    """Podmienia teren gotowego zestawu na NMT GUGiK; reszta danych bez zmian."""
+    dataset = load_dataset(root)
+    if dataset.meta["terrain"] == GUGIK_LABEL:
+        return {"output": str(root), "terrain": GUGIK_LABEL, "zmiana": "brak, teren już podmieniony"}
+    nmt = sources.gugik_terrain(dataset.surface_grid, cache)
+    inside = np.isfinite(nmt)
+    # Powiat musi być pokryty w całości; ubytki są dopuszczalne tylko w buforze za granicą.
+    rows, cols = np.nonzero(dataset.gmina)
+    grid, surface = dataset.grid, dataset.surface_grid
+    r = ((surface.y0 - (grid.y0 - (rows + 0.5) * grid.cell)) // surface.cell).astype(int)
+    c = ((grid.x0 + (cols + 0.5) * grid.cell - surface.x0) // surface.cell).astype(int)
+    covered = float(inside[r, c].mean())
+    if covered < 0.99:
+        raise sources.SourceError(f"NMT GUGiK pokrywa tylko {covered:.1%} powiatu; dane bez zmian")
+    before = dataset.terrain
+    dataset.terrain = sources.blend_terrain(nmt, before)
+    dataset.meta["terrain"] = GUGIK_LABEL
+    dataset.meta["sources"] = [
+        GUGIK_NOTE if item.startswith("Teren:") else item for item in dataset.meta["sources"]
+    ]
+    dataset.meta["created"] = datetime.now(UTC).date().isoformat()
+    save_dataset(dataset, root)
+    change = (dataset.terrain - before)[inside]
+    return {
+        "output": str(root),
+        "terrain": GUGIK_LABEL,
+        "pokrycie_powiatu": round(covered, 4),
+        "zmiana_wysokosci_m": {
+            f"p{q}": round(float(np.percentile(change, q)), 1) for q in (5, 50, 95)
+        },
     }

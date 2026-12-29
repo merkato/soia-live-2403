@@ -130,3 +130,43 @@ def test_saved_scenario_and_point(client):
 def test_missing_dataset_has_actionable_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="soia live prepare"):
         load_dataset(tmp_path)
+
+
+def small_dataset(root):
+    grid, surface = Grid(X0, Y0, 50.0, 40, 40), Grid(X0 - 500, Y0 + 500, 10.0, 300, 300)
+    relief = np.random.default_rng(1).uniform(200, 1300, surface.shape).astype(np.float32)
+    save_dataset(Dataset(
+        meta={"teryt": "2403", "nazwa": "t", "terrain": "Copernicus 30 m", "created": "2026-01-01",
+              "sources": ["Teren: Copernicus", "Las: x"], "gminy": []},
+        grid=grid, surface_grid=surface, terrain=relief,
+        forest=np.zeros(surface.shape, np.uint8), built=np.zeros(surface.shape, np.uint8),
+        gmina=np.ones(grid.shape, np.uint8), population=np.ones(grid.shape, np.float32),
+        v10_class=np.zeros(grid.shape, np.uint8), sirens=[], proposals=[], boundary={},
+    ), root)
+    return relief
+
+
+def test_terrain_survives_packing(tmp_path):
+    relief = small_dataset(tmp_path)
+    assert np.abs(load_dataset(tmp_path).terrain - relief).max() <= 0.0501
+
+
+def test_terrain_replacement_requires_full_coverage(tmp_path, monkeypatch):
+    from soia.live import sources
+    from soia.live.prepare import replace_terrain
+
+    relief = small_dataset(tmp_path)
+    holes = np.full(relief.shape, 400, np.float32)
+    holes[:, 100:] = np.nan
+    monkeypatch.setattr(sources, "gugik_terrain", lambda *a: holes)
+    with pytest.raises(sources.SourceError, match="dane bez zmian"):
+        replace_terrain(tmp_path, tmp_path)
+    assert load_dataset(tmp_path).meta["terrain"] == "Copernicus 30 m"
+
+    border = np.full(relief.shape, 400, np.float32)
+    border[:, :10] = np.nan
+    monkeypatch.setattr(sources, "gugik_terrain", lambda *a: border)
+    assert replace_terrain(tmp_path, tmp_path)["terrain"] == "NMT GUGiK"
+    changed = load_dataset(tmp_path)
+    assert (changed.terrain[:, 10:] == 400).all() and np.isfinite(changed.terrain).all()
+    assert changed.meta["sources"][0].startswith("Teren: NMT GUGiK")

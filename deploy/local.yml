@@ -1,0 +1,20 @@
+# Praca na własnym komputerze: bez domeny, hasła i Caddy, tylko adres 127.0.0.1.
+name: soia-local
+
+services:
+  app:
+    image: soia-live:1
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.live
+    # Katalog danych należy do użytkownika komputera, a nie do użytkownika obrazu.
+    user: "0"
+    working_dir: /work
+    command: ["serve", "--host", "0.0.0.0", "--state", "/state"]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes:
+      - ../data:/work/data
+      - state:/state
+
+volumes:
+  state:

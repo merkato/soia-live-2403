@@ -49,6 +49,13 @@ def _parser() -> argparse.ArgumentParser:
     prepare.add_argument("--data-dir", type=Path, default=Path("data"))
     prepare.add_argument("--output", type=Path, help="domyślnie DATA_DIR/live/TERYT")
     prepare.add_argument("--terrain", choices=["auto", "gugik", "copernicus"], default="auto")
+    for name, text in (
+        ("check", "sprawdź dostęp do danych GUGiK"),
+        ("terrain", "podmień teren gotowego zestawu na NMT GUGiK"),
+    ):
+        step = live_commands.add_parser(name, help=text)
+        step.add_argument("--data", type=Path, default=Path("data/live/2403"))
+        step.add_argument("--cache", type=Path, default=Path("data/cache/live"))
     serve = live_commands.add_parser("serve", help="uruchom interfejs WWW")
     serve.add_argument("--data", type=Path, default=Path("data/live/2403"))
     serve.add_argument("--state", type=Path, default=Path("outputs/live-state"))
@@ -66,9 +73,13 @@ def _live(args: argparse.Namespace) -> None:
 
             uvicorn.run(create_app(args.data, args.state), host=args.host, port=args.port)
             return
-        from .live.prepare import prepare
+        from .live.prepare import check_sources, prepare, replace_terrain
     except ImportError as error:
         raise RuntimeError(f"brak zależności ({error.name}); zainstaluj dodatek 'live'") from error
+    if args.live_command in ("check", "terrain"):
+        step = check_sources if args.live_command == "check" else replace_terrain
+        print(json.dumps(step(args.data, args.cache), ensure_ascii=False, indent=2))
+        return
     manifest = load_manifest(args.manifest)
     if str(manifest.get("release")) != args.release:
         raise ReleaseError(f"Manifest opisuje wydanie {manifest.get('release')}, nie {args.release}")

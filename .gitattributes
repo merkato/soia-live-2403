@@ -11,3 +11,5 @@
 
 # Generator zawiera takie podziały wewnątrz źródła szablonu Markdown.
 src/soia/generator.py whitespace=-trailing-space
+*.npz binary
+src/soia/live/static/vendor/** -text

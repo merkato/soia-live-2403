@@ -30,6 +30,7 @@ GUGIK_NMT_WCS = (
     "https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMT/GRID1/WCS/DigitalTerrainModelFormatTIFF"
 )
 GUGIK_COVERAGE = "DTM_PL-KRON86-NH_TIFF"
+BDOT10K = "https://opendata.geoportal.gov.pl/bdot10k/schemat2021/{woj}/{pow}_GML.zip"
 COPERNICUS = "https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"
 WORLDCOVER = (
     "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/"
@@ -259,6 +260,17 @@ def gugik_terrain(grid: Grid, cache: Path, *, tile_cells: int = 1000) -> np.ndar
             data[(data == 0) | (data < -10)] = np.nan
             out[r0 : r0 + rows, c0 : c0 + cols] = data
     return out
+
+
+def bdot10k_status(teryt: str) -> str:
+    """Sprawdza tylko dostępność paczki BDOT10k; model jeszcze z niej nie korzysta."""
+    url = BDOT10K.format(woj=teryt[:2], pow=teryt)
+    try:
+        with requests.get(url, stream=True, timeout=30) as response:
+            size = int(response.headers.get("content-length", 0)) / 1e6
+            return f"HTTP {response.status_code}, {size:.0f} MB, {url}"
+    except requests.RequestException as error:
+        return f"niedostępny: {type(error).__name__}"
 
 
 def blend_terrain(preferred: np.ndarray, fallback: np.ndarray) -> np.ndarray:

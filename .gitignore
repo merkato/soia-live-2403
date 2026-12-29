@@ -22,4 +22,5 @@ tmp/
 *.log
 *.rendered.png
 deploy/.env
-data/live/
+data/live/*
+!data/live/2403/
