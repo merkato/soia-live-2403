@@ -11,6 +11,13 @@ const LEGENDS = {
   redundancy: [["#fab219", "1 syrena"], ["#8fb8ee", "2 syreny"], ["#3987e5", "3 syreny"], ["#184f95", "4 i więcej"], ["#c9a5ab", "brak"]],
   v10: [["#8fb8ee", "65–70 dB(A)"], ["#3987e5", "70–75 dB(A)"], ["#184f95", "75 dB(A) i więcej"], ["#c9a5ab", "poniżej 65 dB(A)"]],
 };
+LEGENDS.v10bdot = LEGENDS.v10;
+const SITE_NAMES = { school: "szkoła", kindergarten: "przedszkole", office: "biuro lub urząd", public: "budynek publiczny", civic: "budynek publiczny", fire_station: "remiza", city_hall: "ratusz", government: "urząd", sports_centre: "obiekt sportowy", transportation: "transport" };
+const PLACE_HELP = {
+  published: "Kandydaci z wydania krajowego 2026.05: tylko strefy powodziowe, zasięg według V10.",
+  v13: "Ta sama metoda dla bieżącego scenariusza: strefy powodziowe, zasięg V10 z BDOT10k. Liczba osób to ludność luki, a nie policzony zasięg.",
+  all: "Miejsca, które w modelu terenowym obejmą najwięcej osób spoza zasięgu. Pierwsze liczenie dla danej mocy trwa do minuty.",
+};
 
 let config, map, overlay, summary, layer = "coverage", adding = false, controller, toastTimer;
 const ops = new Map();          // nr_ref -> operacja (jeden format z CSV i API)
@@ -59,6 +66,7 @@ async function refresh() {
   sessionStorage.setItem("soia-ops", JSON.stringify(operations()));
   drawMarkers();
   drawChanges();
+  drawProposals();
   drawSirenList();
   try {
     const next = await (await post("/api/scenario", { operations: operations() }, { signal: mine.signal })).json();
@@ -92,10 +100,17 @@ function drawStats() {
   $("delta").textContent = change ? `${signed(change)} os.` : "";
   $("delta").className = `delta ${change > 0 ? "up" : "down"}`;
   $("people").textContent = `${nf.format(now[0][field])} z ${nf.format(now[0].total)} mieszkańców, poza zasięgiem ${nf.format(now[0].total - now[0][field])}`;
-  $("v10").textContent = `Model krajowy V10 dla tych samych danych o ludności: ${pf.format(share(config.v10_population[0]))}%`;
-  $("gminy").innerHTML = now.slice(1).map((row, i) => {
-    const d = row[field] - base[i + 1][field];
-    return `<tr><td>${esc(row.nazwa)}</td><td>${pf.format(share(row))}%</td><td class="${d > 0 ? "up" : d < 0 ? "down" : ""}">${d ? signed(d) : "0"}</td></tr>`;
+  $("v10").textContent = `Model krajowy V10 dla tych samych danych o ludności: ${pf.format(share(config.v10_population[0]))}%${summary.v10_bdot ? `, V10 z BDOT10k dla tego scenariusza: ${pf.format(share(summary.v10_bdot))}%` : ""}`;
+  const line = (row, d, tag = "td") => `<tr><${tag}>${esc(row.nazwa)}</${tag}><td>${pf.format(share(row))}%</td><td class="${d > 0 ? "up" : d < 0 ? "down" : ""}">${d ? signed(d) : "0"}</td></tr>`;
+  const rows = now.slice(1).map((row, i) => ({ row, d: row[field] - base[i + 1][field] }));
+  const sum = (list, value) => list.reduce((total, item) => total + value(item), 0);
+  $("gminy").innerHTML = config.powiaty.map((powiat) => {
+    const own = config.powiaty.length > 1 ? rows.filter(({ row }) => row.teryt.startsWith(powiat.teryt)) : rows;
+    const lines = own.map(({ row, d }) => line(row, d)).join("");
+    // Suma powiatu ma sens tylko w zestawie kilku powiatów; miasto na prawach powiatu to jedna gmina.
+    if (config.powiaty.length === 1 || own.length < 2) return lines;
+    const total = { nazwa: `Powiat ${powiat.nazwa}`, total: sum(own, (o) => o.row.total), [field]: sum(own, (o) => o.row[field]) };
+    return line(total, sum(own, (o) => o.d), "th") + lines;
   }).join("");
 }
 
@@ -147,11 +162,11 @@ function popup(ref) {
   const op = ops.get(ref);
   if (proposals.has(ref) && !op) {
     const item = proposals.get(ref);
-    box.innerHTML = `<h3>Propozycja ${esc(ref)}</h3><p>${esc(item.gmina)}, ${nf.format(item.moc_w)} W</p>
-      <p class="muted">Według analizy krajowej obejmie ${nf.format(Math.round(item.new_population))} osób spoza zasięgu.</p>
+    box.innerHTML = `<h3>Propozycja ${esc(ref)}</h3><p>${esc([item.gmina, siteName(item), `${nf.format(item.moc_w)} W`].filter(Boolean).join(", "))}</p>
+      <p class="muted">${proposalNote(item)}</p>
       <div class="buttons"><button class="primary">Włącz do scenariusza</button></div>`;
     box.querySelector("button").onclick = () => {
-      ops.set(ref, { operation: "add", nr_ref: ref, lat: item.lat, lon: item.lon, moc_w: item.moc_w, wysokosc_nad_terenem_m: item.wysokosc_nad_terenem_m, rodzaj_syreny: "cyfrowa", reason: "propozycja z analizy krajowej V13" });
+      enableProposal(item);
       map.closePopup();
       refresh();
     };
@@ -195,6 +210,75 @@ function popup(ref) {
     }
   }
   return box;
+}
+
+// -- propozycje miejsc ------------------------------------------------------------
+let placeMode = "published";    // tryb propozycji pokazanych na mapie
+const siteName = (item) => (item.place ? SITE_NAMES[item.place] ?? item.place : "");
+const people = (item) => nf.format(Math.round(item.new_population));
+const proposalNote = (item) => placeMode === "all"
+  ? `Po uwzględnieniu wcześniejszych propozycji z listy obejmie ${people(item)} osób spoza zasięgu.`
+  : `Luka w strefie powodziowej: ${people(item)} osób poza zasięgiem według V10. Zasięg tej syreny nie był liczony.`;
+
+function enableProposal(item) {
+  const reason = { published: "propozycja z analizy krajowej V13", v13: "propozycja metodą V13 na BDOT10k", all: "dobór dla wszystkich mieszkańców" }[placeMode];
+  ops.set(item.nr_ref, { operation: "add", nr_ref: item.nr_ref, lat: item.lat, lon: item.lon, moc_w: item.moc_w, wysokosc_nad_terenem_m: item.wysokosc_nad_terenem_m, rodzaj_syreny: "cyfrowa", reason });
+}
+
+function showProposals(list, mode) {
+  placeMode = mode;
+  // Marker starej propozycji mógłby zostać z nieaktualnym położeniem.
+  for (const ref of proposals.keys()) if (!ops.has(ref)) { markers.get(ref)?.remove(); markers.delete(ref); }
+  proposals.clear();
+  for (const item of list) proposals.set(item.nr_ref, item);
+  drawMarkers();
+  drawProposals();
+}
+
+function drawProposals() {
+  const list = $("place-list");
+  list.replaceChildren();
+  for (const item of proposals.values()) {
+    const li = document.createElement("li");
+    li.innerHTML = `<button class="link" title="Pokaż na mapie">${esc(item.gmina)}${item.place ? `, ${esc(siteName(item))}` : ""}<small>${nf.format(item.moc_w)} W, ${placeMode === "all" ? "+" : "luka "}${people(item)} os.</small></button>`;
+    li.firstChild.onclick = () => {
+      map.setView([item.lat, item.lon], Math.max(map.getZoom(), 13));
+      if (!$("show-proposals").checked) { $("show-proposals").checked = true; drawMarkers(); }
+      markers.get(item.nr_ref)?.openPopup();
+    };
+    const toggle = document.createElement("button");
+    toggle.className = "link";
+    toggle.textContent = ops.has(item.nr_ref) ? "Usuń" : "Włącz";
+    toggle.onclick = () => { ops.has(item.nr_ref) ? ops.delete(item.nr_ref) : enableProposal(item); refresh(); };
+    li.append(toggle);
+    list.append(li);
+  }
+  $("place-all").hidden = ![...proposals.keys()].some((ref) => !ops.has(ref));
+}
+
+function changeMode() {
+  const mode = $("place-mode").value;
+  $("place-help").textContent = PLACE_HELP[mode];
+  $("place-options").hidden = $("place").hidden = mode === "published";
+  $("place-power-label").hidden = $("place-masts-label").hidden = mode !== "all";
+  showProposals(mode === "published" ? config.proposals : [], mode);
+}
+
+async function findPlaces() {
+  if (!$("place-count").checkValidity()) return toast("Liczba miejsc musi mieścić się w zakresie 1–30");
+  const mode = $("place-mode").value;
+  $("place").disabled = $("place-mode").disabled = true;
+  $("place").textContent = "Liczę…";
+  try {
+    const found = await (await post("/api/placement", { mode, operations: operations(), moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).json();
+    showProposals(found.proposals, mode);
+    $("place-help").textContent = mode === "all"
+      ? `Sprawdzono ${nf.format(found.available)} miejsc. Poza zasięgiem jest ${nf.format(found.uncovered)} osób, propozycje obejmą ${nf.format(Math.round(found.proposals.reduce((sum, p) => sum + p.new_population, 0)))} z nich.`
+      : `Luk w strefach powodziowych: ${nf.format(found.available)}, mieszka w nich ${nf.format(found.uncovered)} osób. Pokazano najwyżej ocenione.`;
+    if (!found.proposals.length) toast("Nie znaleziono miejsc, które coś poprawią");
+  } catch (error) { toast(error.message); }
+  $("place").disabled = $("place-mode").disabled = false;
+  $("place").textContent = "Wyznacz miejsca";
 }
 
 function drawChanges() {
@@ -377,13 +461,11 @@ async function openSaved() {
 
 async function start() {
   config = await (await api("/api/config")).json();
-  document.title = `SOIA live: powiat ${config.nazwa}`;
-  $("title").textContent = `Zasięg syren: powiat ${config.nazwa}`;
-  $("subtitle").textContent = `TERYT ${config.teryt}, siatka ${nf.format(config.cell_m)} m, teren: ${config.terrain}`;
+  document.title = `SOIA live: ${config.obszar}`;
+  $("title").textContent = `Zasięg syren: ${config.obszar}`;
+  $("subtitle").textContent = `TERYT ${config.powiaty.map((p) => p.teryt).join(", ")}, siatka ${nf.format(config.cell_m)} m, teren: ${config.terrain}`;
   $("sources").innerHTML = config.sources.map((text) => `<li>${esc(text)}</li>`).join("");
-  $("proposals-label").textContent = `Pokaż propozycje z analizy krajowej (${config.proposals.length})`;
   for (const siren of config.sirens) sirens.set(siren.nr_ref, siren);
-  for (const item of config.proposals) proposals.set(item.nr_ref, item);
 
   buildSirenList();
   $("siren-filter").oninput = filterSirens;
@@ -404,6 +486,12 @@ async function start() {
       if (summary) drawOverlay();
     };
   });
+  document.querySelector('[data-layer="v10bdot"]').hidden = !config.placement;
+  for (const option of $("place-mode").options) option.disabled = option.value !== "published" && !config.placement;
+  $("place-mode").onchange = changeMode;
+  $("place").onclick = findPlaces;
+  $("place-all").onclick = () => { for (const item of proposals.values()) if (!ops.has(item.nr_ref)) enableProposal(item); refresh(); };
+  changeMode();
   $("threshold").onchange = drawStats;
   $("add").onclick = () => setAdding(!adding);
   $("show-proposals").onchange = drawMarkers;

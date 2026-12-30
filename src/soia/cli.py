@@ -40,10 +40,13 @@ def _parser() -> argparse.ArgumentParser:
     full.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
     full.add_argument("--force", action="store_true")
 
-    live = commands.add_parser("live", help="interaktywny model jednego powiatu")
+    live = commands.add_parser("live", help="interaktywny model powiatu lub kilku powiatów")
     live_commands = live.add_subparsers(dest="live_command", required=True)
     prepare = live_commands.add_parser("prepare", help="przygotuj dane powiatu")
-    prepare.add_argument("--teryt", default="2403")
+    prepare.add_argument(
+        "--teryt", nargs="+", default=["2403"], help="kod powiatu albo kilku sąsiednich powiatów"
+    )
+    prepare.add_argument("--name", help="nazwa obszaru w nagłówku, np. KM PSP Jelenia Góra")
     prepare.add_argument("--release", default=DATA_RELEASE)
     prepare.add_argument("--manifest", type=Path, default=Path("data/manifests/data-manifest.json"))
     prepare.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -52,10 +55,16 @@ def _parser() -> argparse.ArgumentParser:
     for name, text in (
         ("check", "sprawdź dostęp do danych GUGiK"),
         ("terrain", "podmień teren gotowego zestawu na NMT GUGiK"),
+        ("cover", "podmień las i zabudowę w powiecie na BDOT10k"),
+        ("models", "dodaj dane do V10 z BDOT10k, V13 i doboru miejsc"),
     ):
         step = live_commands.add_parser(name, help=text)
         step.add_argument("--data", type=Path, default=Path("data/live/2403"))
         step.add_argument("--cache", type=Path, default=Path("data/cache/live"))
+        if name == "models":
+            step.add_argument(
+                "--manifest", type=Path, default=Path("data/manifests/data-manifest.json")
+            )
     serve = live_commands.add_parser("serve", help="uruchom interfejs WWW")
     serve.add_argument("--data", type=Path, default=Path("data/live/2403"))
     serve.add_argument("--state", type=Path, default=Path("outputs/live-state"))
@@ -73,12 +82,23 @@ def _live(args: argparse.Namespace) -> None:
 
             uvicorn.run(create_app(args.data, args.state), host=args.host, port=args.port)
             return
-        from .live.prepare import check_sources, prepare, replace_terrain
+        from .live.prepare import (
+            add_national_models,
+            check_sources,
+            dataset_code,
+            prepare,
+            replace_cover,
+            replace_terrain,
+        )
     except ImportError as error:
         raise RuntimeError(f"brak zależności ({error.name}); zainstaluj dodatek 'live'") from error
-    if args.live_command in ("check", "terrain"):
-        step = check_sources if args.live_command == "check" else replace_terrain
-        print(json.dumps(step(args.data, args.cache), ensure_ascii=False, indent=2))
+    steps = {"check": check_sources, "terrain": replace_terrain, "cover": replace_cover}
+    if args.live_command == "models":
+        result = add_national_models(args.data, args.cache, args.manifest)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    if args.live_command in steps:
+        print(json.dumps(steps[args.live_command](args.data, args.cache), ensure_ascii=False, indent=2))
         return
     manifest = load_manifest(args.manifest)
     if str(manifest.get("release")) != args.release:
@@ -88,7 +108,8 @@ def _live(args: argparse.Namespace) -> None:
         data_root=fetch_release(manifest, args.data_dir, role="quickstart", force=False),
         manifest_path=args.manifest,
         cache=args.data_dir / "cache/live",
-        output=args.output or args.data_dir / "live" / args.teryt,
+        output=args.output or args.data_dir / "live" / dataset_code(args.teryt),
+        name=args.name,
         terrain_source=args.terrain,
     )
     print(json.dumps(result, ensure_ascii=False))

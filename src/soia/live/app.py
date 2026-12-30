@@ -60,6 +60,13 @@ class PointQuery(Scenario):
     lon: float
 
 
+class PlacementQuery(Scenario):
+    mode: Literal["v13", "all"]
+    moc_w: Literal[300, 600, 900, 1200] = 900
+    count: int = Field(5, ge=1, le=30)
+    masts: bool = True
+
+
 class SavedScenario(Scenario):
     name: str = Field(min_length=1, max_length=120)
 
@@ -134,6 +141,8 @@ def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> F
         return {
             "teryt": meta["teryt"],
             "nazwa": meta["nazwa"],
+            "obszar": meta.get("obszar") or f"powiat {meta['nazwa']}",
+            "powiaty": meta.get("powiaty") or [{"teryt": meta["teryt"], "nazwa": meta["nazwa"]}],
             "sources": meta["sources"],
             "created": meta["created"],
             "cell_m": eng.data.grid.cell,
@@ -144,6 +153,7 @@ def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> F
             "proposals": eng.data.proposals,
             "params": eng.params.as_dict(),
             "v10_population": eng.v10_population,
+            "placement": eng.data.v10_loss is not None and eng.data.risk is not None,
         }
 
     @app.post("/api/scenario")
@@ -164,6 +174,10 @@ def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> F
     @app.post("/api/point")
     def point(body: PointQuery) -> dict:
         return engine().point(body.lon, body.lat, body.rows())
+
+    @app.post("/api/placement")
+    def place(body: PlacementQuery) -> dict:
+        return engine().place(body.rows(), body.mode, body.moc_w, body.count, body.masts)
 
     @app.post("/api/export", response_class=PlainTextResponse)
     def export(body: Scenario) -> Response:

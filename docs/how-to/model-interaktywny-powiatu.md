@@ -1,6 +1,6 @@
 # Interaktywny model powiatu (SOIA live)
 
-Aplikacja WWW dla jednego powiatu, domyślnie cieszyńskiego (`2403`). Pozwala
+Aplikacja WWW dla powiatu lub kilku sąsiednich powiatów, domyślnie cieszyńskiego (`2403`). Pozwala
 wyłączać i zmieniać istniejące syreny, dodawać nowe oraz włączać propozycje
 z analizy V13. Po każdej zmianie mapa i liczba mieszkańców przeliczają się od razu.
 
@@ -57,6 +57,40 @@ Przerwane pobieranie wznawia się od brakujących kafli. Wynik zatwierdź w Git:
 git add data/live/2403 && git commit -m "Teren 2403: NMT GUGiK"
 ```
 
+## Podmiana lasu i zabudowy na BDOT10k
+
+Zestaw `2403` w repozytorium ma już las i budynki z BDOT10k. Po ponownym `soia live prepare`
+podmień je jeszcze raz (ok. 100 MB pobierania, serwer bywa wolny):
+
+```bash
+docker compose -f deploy/local.yml run --rm app cover
+```
+
+Podmiana obejmuje tylko powiat, bo paczka GUGiK kończy się na jego granicy. W buforze
+zostają WorldCover i OpenStreetMap. Paczka zostaje w `data/cache/live/bdot10k`; aby pobrać
+nowszą, usuń ją i uruchom polecenie ponownie. Aplikacja wczytuje dane przy starcie.
+
+## Propozycje nowych miejsc i V10 z BDOT10k
+
+Zestaw `2403` ma już potrzebne dane. Po ponownym `soia live prepare` dodaj je poleceniem
+(z wydania krajowego pobiera tylko raster stref powodziowych i listę budynków, do 25 MB):
+
+```bash
+docker compose -f deploy/local.yml run --rm app models
+```
+
+W sekcji „Propozycje miejsc” są trzy sposoby wyboru:
+
+- **Analiza krajowa V13, opublikowana**: kandydaci z wydania 2026.05, bez zmian;
+- **Metoda V13 na danych BDOT10k**: ta sama metoda dla bieżącego scenariusza. Szuka tylko
+  w strefach powodziowych, a liczba osób to ludność luki, nie policzony zasięg;
+- **Dla wszystkich mieszkańców**: miejsca, które w modelu terenowym obejmą najwięcej osób
+  spoza zasięgu, dla wybranej mocy i liczby syren. Pierwsze liczenie dla danej mocy trwa
+  do minuty, następne ułamek sekundy.
+
+Oba przeliczane tryby uwzględniają zmiany w scenariuszu. Warstwa „V10 z BDOT10k” pokazuje
+model krajowy z karami według BDOT10k i też reaguje na zmiany.
+
 ## Wdrożenie na serwerze (np. OVH)
 
 Wymagania: Docker z Compose, 2 GB RAM, 10 GB wolnego dysku, rekord DNS `A`
@@ -81,11 +115,40 @@ Cała aplikacja jest za hasłem. Zapisane scenariusze są w wolumenie `state`;
 kto ma hasło i link, może otworzyć scenariusz. Działa jeden proces aplikacji,
 bo wyniki scenariuszy są trzymane w jego pamięci.
 
-## Inny powiat albo nowe wydanie danych
+## Inny powiat, kilka powiatów albo nowe wydanie danych
 
 `soia live prepare --teryt KOD` buduje zestaw od zera. Pobiera ok. 2 GB
 i potrzebuje ok. 5 GB w `data/cache/live`. Wymaga instalacji
 `uv sync --extra live`.
+
+Sąsiednie powiaty można połączyć w jeden zestaw, np. miasto i otaczający je powiat:
+
+```bash
+soia live prepare --teryt 0261 0206 --name "KM PSP Jelenia Góra"
+```
+
+Zestaw trafia do `data/live/0206-0261`. Pozostałe polecenia wskazują go opcją `--data`:
+
+```bash
+soia live terrain --data data/live/0206-0261
+```
+
+```bash
+soia live cover --data data/live/0206-0261
+```
+
+```bash
+soia live models --data data/live/0206-0261
+```
+
+```bash
+soia live serve --data data/live/0206-0261
+```
+
+Syreny, luki i propozycje są wtedy liczone wspólnie, bez podziału na granicy powiatów.
+Tabela gmin pokazuje dodatkowo sumę każdego powiatu ziemskiego. Pokrycie terenu i zgodność
+zabudowy z BDOT10k są sprawdzane osobno dla każdego powiatu. Powiaty oddalone od siebie
+o więcej niż 20 km wymagają osobnych zestawów.
 
 ## Wymiana z raportem JST
 

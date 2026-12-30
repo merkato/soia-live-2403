@@ -1,9 +1,9 @@
-"""Zestaw danych jednego powiatu używany przez silnik interaktywny."""
+"""Zestaw danych powiatu lub kilku powiatów używany przez silnik interaktywny."""
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -55,12 +55,16 @@ class Dataset:
     terrain: np.ndarray        # float32, m n.p.m.
     forest: np.ndarray         # uint8, 1 = las
     built: np.ndarray          # uint8, % powierzchni pod budynkami
-    gmina: np.ndarray          # uint8, 0 = poza powiatem, i = meta["gminy"][i-1]
+    gmina: np.ndarray          # uint8, 0 = poza obszarem, i = meta["gminy"][i-1]
     population: np.ndarray     # float32, mieszkańcy w komórce
     v10_class: np.ndarray      # uint8, opublikowana klasa pokrycia V10
     sirens: list[dict[str, Any]]
     proposals: list[dict[str, Any]]
     boundary: dict[str, Any]   # GeoJSON, EPSG:4326
+    # Dane metod krajowych (`soia live models`); starsze zestawy ich nie mają.
+    v10_loss: np.ndarray | None = None  # uint8, kara V10 z BDOT10k w 0,1 dB
+    risk: np.ndarray | None = None      # uint8, strefa powodziowa ISOK: 1 niskie, 2 wysokie
+    sites: list[dict[str, Any]] = field(default_factory=list)  # miejsca montażu w powiecie
 
     @property
     def mask(self) -> np.ndarray:
@@ -68,6 +72,7 @@ class Dataset:
 
 
 _ARRAYS = ("forest", "built", "gmina", "population", "v10_class")
+_OPTIONAL_ARRAYS = ("v10_loss", "risk")
 
 
 def _pack_terrain(terrain: np.ndarray) -> np.ndarray:
@@ -92,16 +97,26 @@ def save_dataset(dataset: Dataset, root: Path) -> None:
         root / "rasters.npz",
         terrain=_pack_terrain(dataset.terrain),
         **{name: getattr(dataset, name) for name in _ARRAYS},
+        **{
+            name: getattr(dataset, name) for name in _OPTIONAL_ARRAYS
+            if getattr(dataset, name) is not None
+        },
     )
     for name, payload in (
         ("sirens", dataset.sirens),
         ("proposals", dataset.proposals),
         ("boundary", dataset.boundary),
+        ("sites", dataset.sites),
         ("meta", meta),
     ):
         (root / f"{name}.json").write_text(
             json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
         )
+
+
+def powiat_codes(meta: dict[str, Any]) -> list[str]:
+    """Kody powiatów zestawu; starsze zestawy mają tylko jeden, bez listy."""
+    return [item["teryt"] for item in meta.get("powiaty") or [meta]]
 
 
 def load_dataset(root: Path) -> Dataset:
@@ -118,6 +133,7 @@ def load_dataset(root: Path) -> Dataset:
         raise ValueError(f"Nieobsługiwana wersja danych powiatu: {meta['schema_version']}")
     with np.load(root / "rasters.npz") as archive:
         arrays = {name: archive[name] for name in _ARRAYS}
+        arrays |= {name: archive[name] for name in _OPTIONAL_ARRAYS if name in archive}
         arrays["terrain"] = _unpack_terrain(archive["terrain"])
     return Dataset(
         meta=meta,
@@ -126,5 +142,6 @@ def load_dataset(root: Path) -> Dataset:
         sirens=read("sirens"),
         proposals=read("proposals"),
         boundary=read("boundary"),
+        sites=read("sites") if (root / "sites.json").exists() else [],
         **arrays,
     )

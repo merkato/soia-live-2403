@@ -27,10 +27,13 @@ button:disabled{opacity:.5;cursor:default}
 .link{border:0;padding:2px;background:none;color:var(--accent);text-decoration:underline}
 .check{display:block;margin-top:10px}
 .buttons{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-#changes{list-style:none;margin:0;padding:0}
-#changes li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
-#changes small{display:block;color:var(--muted)}
-#changes .link{flex:none}
+#changes,#place-list{list-style:none;margin:0;padding:0}
+#changes li,#place-list li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
+#changes small,#place-list small{display:block;color:var(--muted)}
+#changes .link,#place-list .link:last-child{flex:none}
+#place-list .link:first-child{text-align:left;color:var(--ink);text-decoration:none}
+.field select{display:block;width:100%;margin-top:4px}
+#place-all{width:100%;margin-top:8px}
 #siren-filter{width:100%;margin:8px 0;padding:6px 8px;border:1px solid #b9c1cb;border-radius:5px}
 #siren-list details{border-top:1px solid var(--line)}
 #siren-list summary{display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer}
@@ -43,6 +46,7 @@ button:disabled{opacity:.5;cursor:default}
 .siren-row small{color:var(--muted);text-align:right}
 table{width:100%;border-collapse:collapse;margin-top:6px}
 th{font-weight:500;color:var(--muted);font-size:13px;text-align:right}
+tbody th{font-weight:600;color:var(--ink);font-size:14px;padding:8px 0 4px;border-top:1px solid var(--line)}
 th:first-child{text-align:left}
 td{padding:4px 0;border-top:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}
 td:first-child{text-align:left}

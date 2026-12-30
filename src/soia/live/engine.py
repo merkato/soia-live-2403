@@ -17,6 +17,7 @@ from pyproj import Transformer
 
 from soia.inventory import InventoryUpdateError
 
+from . import national, placement
 from .acoustics import (
     AcousticParams,
     Footprint,
@@ -30,6 +31,8 @@ from .dataset import Dataset
 THRESHOLDS = (65, 70, 75)
 FOOTPRINT_CACHE = 2000
 SCENARIO_CACHE = 24
+REACH_CACHE = 3000
+NEW_HEIGHT_M = 12.0  # wysokość montażu proponowanych syren, źródła jej nie podają
 EDITABLE = ("lat", "lon", "moc_w", "wysokosc_nad_terenem_m", "rodzaj_syreny")
 
 
@@ -60,6 +63,7 @@ class Result:
     best: np.ndarray
     count: np.ndarray
     summary: dict[str, Any]
+    active: list[dict[str, Any]]
 
 
 class Engine:
@@ -79,6 +83,10 @@ class Engine:
         self.v10_population = self._population_by_class(
             {t: dataset.v10_class >= t for t in THRESHOLDS}
         )
+        self._to_4326 = Transformer.from_crs(2180, 4326, always_xy=True)
+        self._reach: dict[int, dict[str, np.ndarray]] = {}
+        self._placement_lock = threading.Lock()
+        self._v10_cache: tuple[str, np.ndarray] | None = None
         self.baseline = self.evaluate([])
 
     # -- zasięgi pojedynczych syren -------------------------------------------------
@@ -132,7 +140,7 @@ class Engine:
                 if missing:
                     raise InventoryUpdateError(f"{ref}: brak pól {', '.join(missing)}")
                 if self.gmina_at(op["lon"], op["lat"]) is None:
-                    raise InventoryUpdateError(f"{ref}: lokalizacja poza powiatem")
+                    raise InventoryUpdateError(f"{ref}: lokalizacja poza obszarem modelu")
                 active[ref] = op
             elif ref not in self.by_ref:
                 raise InventoryUpdateError(f"{ref}: rekord nie istnieje")
@@ -174,14 +182,19 @@ class Engine:
         }
         population = self._population_by_class({t: best >= self.codes[t] for t in THRESHOLDS})
         base = getattr(self, "baseline", None)
+        v10_bdot = None
+        if self.data.v10_loss is not None:
+            levels = national.refine(self.data.grid, self.v10_levels(key, active))
+            v10_bdot = self._population_by_class({t: levels >= t for t in THRESHOLDS})[0]
         summary = {
+            "v10_bdot": v10_bdot,
             "key": key,
             "active_sirens": len(active),
             "population": population,
             "baseline": base.summary["population"] if base else population,
             "only_covered_by": only,
         }
-        result = Result(key, best, count, summary)
+        result = Result(key, best, count, summary, active)
         with self._cache_lock:
             self._results[key] = result
             while len(self._results) > SCENARIO_CACHE:
@@ -216,13 +229,126 @@ class Engine:
         powiat = {name: round(float(values.sum())) for name, values in columns.items()}
         return [{"teryt": self.data.meta["teryt"], "nazwa": self.data.meta["nazwa"], **powiat}, *rows]
 
+    # -- metody krajowe i dobór miejsc --------------------------------------------------
+
+    def v10_levels(self, key: str, active: list[dict[str, Any]]) -> np.ndarray:
+        """Poziom V10 z karami BDOT10k dla syren scenariusza, na siatce 100 m."""
+        if self.data.v10_loss is None:
+            raise KeyError("v10bdot")
+        with self._cache_lock:
+            if self._v10_cache and self._v10_cache[0] == key:
+                return self._v10_cache[1]
+        step = int(national.V10_CELL_M / self.data.grid.cell)
+        points = [(*self.project(float(s["lon"]), float(s["lat"])), float(s["moc_w"]))
+                  for s in active]
+        levels = national.v10_levels(
+            self.data.grid, self.data.v10_loss[::step, ::step] / 10.0, points, THRESHOLDS[0]
+        )
+        with self._cache_lock:
+            self._v10_cache = (key, levels)
+        return levels
+
+    def _covered_people(self, x: float, y: float, power: int, index: np.ndarray) -> np.ndarray:
+        """Numery zaludnionych komórek w zasięgu nowej syreny (bez pamięci zasięgów)."""
+        with self._compute_lock:
+            fp = compute_footprint(
+                x=x, y=y, height_m=NEW_HEIGHT_M, power_w=power,
+                terrain=self.data.terrain, forest=self.data.forest, built=self.data.built,
+                terrain_origin=self.data.surface_grid.origin,
+                terrain_cell=self.data.surface_grid.cell,
+                mask=self.mask, grid_origin=self.data.grid.origin,
+                grid_cell=self.data.grid.cell, params=self.params,
+            )
+        rows, cols = fp.levels.shape
+        window = index[fp.row0 : fp.row0 + rows, fp.col0 : fp.col0 + cols]
+        found = window[fp.levels >= self.codes[THRESHOLDS[0]]]
+        return found[found >= 0]
+
+    def _proposal(self, ref: str, x: float, y: float, power: int, people: float,
+                  **extra: Any) -> dict[str, Any] | None:
+        lon, lat = self._to_4326.transform(x, y)
+        lat, lon = round(lat, 6), round(lon, 6)
+        gmina = self.gmina_at(lon, lat)
+        if gmina is None:
+            return None
+        return {
+            "nr_ref": ref, "lat": lat, "lon": lon, "moc_w": float(power),
+            "wysokosc_nad_terenem_m": NEW_HEIGHT_M, "gmina": gmina["nazwa"],
+            "new_population": round(people, 1), **extra,
+        }
+
+    def place(self, operations: list[dict[str, Any]], mode: str, power: int,
+              count: int, masts: bool = True) -> dict[str, Any]:
+        """Propozycje nowych syren: wierne V13 albo dobór dla wszystkich mieszkańców."""
+        if self.data.v10_loss is None or self.data.risk is None:
+            raise InventoryUpdateError("Brak danych do doboru miejsc; uruchom: soia live models")
+        if mode == "v13":
+            return self._place_v13(operations, count)
+        return self._place_all(operations, profile_for_power(power), count, masts)
+
+    def _place_v13(self, operations: list[dict[str, Any]], count: int) -> dict[str, Any]:
+        levels = self.v10_levels(self.scenario_key(operations), self.apply(operations))
+        gaps = national.find_gaps(
+            self.data.grid, levels, self.data.risk, self.data.population, self.data.gmina
+        )
+        sites = [site for site in self.data.sites if site["source"] == "osm"]
+        rows = national.v13_candidates(gaps, sites)
+        proposals = []
+        for row in rows:
+            gap, site = row["gap"], row["site"]
+            item = self._proposal(
+                f"V13-{gap['x']:.0f}-{gap['y']:.0f}", row["x"], row["y"], row["power"],
+                gap["population"], place=site["kind"] if site else "punkt w luce, brak budynku",
+                score=row["score"], action=row["action"],
+            )
+            if item and len(proposals) < count:
+                proposals.append(item)
+        return {
+            "mode": "v13", "proposals": proposals, "available": len(rows),
+            "uncovered": round(sum(gap["population"] for gap in gaps)),
+        }
+
+    def _place_all(self, operations: list[dict[str, Any]], power: int,
+                   count: int, masts: bool) -> dict[str, Any]:
+        result = self.evaluate(operations)
+        population = np.where(self.mask, self.data.population, 0)
+        uncovered = np.where(result.best >= self.codes[THRESHOLDS[0]], 0, population)
+        sites = [site for site in self.data.sites if site["source"] == "bdot10k"]
+        if masts:
+            sites = sites + placement.mast_sites(self.data.grid, uncovered, sites)
+        index = np.full(population.shape, -1, dtype=np.int32)
+        inhabited = population > 0
+        index[inhabited] = np.arange(int(inhabited.sum()), dtype=np.int32)
+        # Zasięgi miejsc zależą tylko od mocy, więc następne pytanie jest już szybkie.
+        with self._placement_lock:
+            known = self._reach.setdefault(power, {})
+            if len(known) > REACH_CACHE:  # maszty zależą od scenariusza, więc ich przybywa
+                known.clear()
+            for site in sites:
+                if site["id"] not in known:
+                    known[site["id"]] = self._covered_people(site["x"], site["y"], power, index)
+            reach = [known[site["id"]] for site in sites]
+        chosen = placement.choose(reach, uncovered[inhabited], count)
+        proposals = []
+        for i, gain in chosen:
+            site = sites[i]
+            item = self._proposal(
+                f"DOBOR-{site['id']}", site["x"], site["y"], power, gain, place=site["kind"]
+            )
+            if item:
+                proposals.append(item)
+        return {
+            "mode": "all", "proposals": proposals, "available": len(sites),
+            "uncovered": round(float(uncovered.sum())),
+        }
+
     # -- zapytanie punktowe -----------------------------------------------------------
 
     def point(self, lon: float, lat: float, operations: list[dict[str, Any]]) -> dict[str, Any]:
         x, y = self.project(lon, lat)
         cell = self.data.grid.index(x, y)
         if cell is None or not self.mask[cell]:
-            raise InventoryUpdateError("Punkt leży poza powiatem")
+            raise InventoryUpdateError("Punkt leży poza obszarem modelu")
         row, col = cell
         heard = []
         for siren in self.apply(operations):
@@ -279,14 +405,17 @@ class Engine:
     def render(self, result: Result, layer: str) -> bytes:
         clear = (0, 0, 0, 0)
         outside = (120, 30, 40, 90)
-        if layer in ("coverage", "v10"):
+        if layer in ("coverage", "v10", "v10bdot"):
             classes = np.zeros(self.data.grid.shape, np.uint8)
             classes[self.mask] = 1
+            if layer == "v10bdot":
+                levels = national.refine(self.data.grid, self.v10_levels(result.key, result.active))
             for i, t in enumerate(THRESHOLDS):
-                hit = (
-                    result.best >= self.codes[t] if layer == "coverage"
-                    else self.data.v10_class >= t
-                )
+                hit = {
+                    "coverage": lambda t=t: result.best >= self.codes[t],
+                    "v10": lambda t=t: self.data.v10_class >= t,
+                    "v10bdot": lambda t=t: levels >= t,
+                }[layer]()
                 classes[hit & self.mask] = i + 2
             return self._png(classes, [
                 clear, outside, (134, 182, 239, 130), (57, 135, 229, 140), (24, 79, 149, 150),

@@ -1,7 +1,8 @@
-"""Pobieranie danych wejściowych dla jednego powiatu.
+"""Pobieranie danych wejściowych dla powiatu lub kilku powiatów.
 
 Teren: NMT GUGiK (WCS, dane PZGiK) albo - gdy usługa jest niedostępna lub obszar
-leży poza Polską - Copernicus DEM GLO-30. Las: ESA WorldCover 10 m. Zabudowa
+leży poza Polską - Copernicus DEM GLO-30. Las i zabudowa w powiatach: BDOT10k,
+w buforze ESA WorldCover 10 m i OpenStreetMap. Zabudowa
 i ludność: warstwy V11 z wydania krajowego.
 """
 
@@ -11,13 +12,18 @@ import io
 import math
 import os
 import shutil
+import tempfile
 import time
 import zipfile
 import zlib
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import pandas as pd
+import pyogrio
 import rasterio
 import requests
 from rasterio.enums import Resampling
@@ -30,10 +36,11 @@ from .dataset import Grid
 GUGIK_NMT_WCS = (
     "https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMT/GRID1/WCS/DigitalTerrainModelFormatTIFF"
 )
-# Arkusze nowszych nalotów bywają tylko w układzie wysokości EVRF2007.
-GUGIK_KRON, GUGIK_EVRF = "DTM_PL-KRON86-NH_TIFF", "DTM_PL-EVRF2007-NH_TIFF"
+GUGIK_COVERAGE = "DTM_PL-KRON86-NH_TIFF"
 BDOT10K = "https://opendata.geoportal.gov.pl/bdot10k/schemat2021/{woj}/{pow}_GML.zip"
 COPERNICUS = "https://copernicus-dem-30m.s3.amazonaws.com/{name}/{name}.tif"
+BDOT10K_FOREST = ("las", "zagajnik")  # zadrzewienia nie tłumią jak zwarty las
+BDOT10K_STANDING = ("eksploatowany", "nieczynny")
 WORLDCOVER = (
     "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/"
     "ESA_WorldCover_10m_2021_v200_{name}_Map.tif"
@@ -41,15 +48,13 @@ WORLDCOVER = (
 WORLDCOVER_TREES = 10
 WORLDCOVER_NODATA = 0
 CHUNK = 32 * 1024 * 1024
+# Przy 10 km usługa zwraca zera w części obszaru; przy 4-5 km sprawdzony obszar był pełny.
+GUGIK_TILE_M = 4000.0
 GUGIK_PAUSES = (5, 15, 30, 60)  # sekundy przed kolejnymi próbami
 
 
 class SourceError(RuntimeError):
     """Źródło danych jest niedostępne albo zwróciło niepoprawną odpowiedź."""
-
-
-class RejectedError(SourceError):
-    """Serwer odrzucił zapytanie (np. HTTP 403 lub 404); ponawianie nic nie da."""
 
 
 def _download(url: str, target: Path) -> Path:
@@ -231,179 +236,135 @@ def copernicus_surface(grid: Grid, cache: Path) -> np.ndarray:
     return surface
 
 
-def _gugik_tile(session: requests.Session, grid: Grid, box: tuple[int, int, int, int],
-                cache: Path, coverage: str, *, refresh: bool = False) -> np.ndarray:
-    """Jeden fragment NMT; `box` to wiersz, kolumna, liczba wierszy i kolumn siatki."""
-    r0, c0, rows, cols = box
-    west, north = grid.x0 + c0 * grid.cell, grid.y0 - r0 * grid.cell
-    bounds = (west, north - rows * grid.cell, west + cols * grid.cell, north)
-    prefix = "nmt" if coverage == GUGIK_KRON else "nmt_evrf"
-    path = cache / f"{prefix}_{grid.cell:g}_{west:.0f}_{north:.0f}_{cols}x{rows}.tif"
-    if refresh or not path.exists():
+def _get_gugik(session: requests.Session, params: dict) -> requests.Response:
+    """Ponawia zapytanie: Geoportal bywa przeciążony i zrywa połączenia bez odpowiedzi."""
+    for pause in (*GUGIK_PAUSES, None):
         try:
-            response = session.get(GUGIK_NMT_WCS, timeout=90, params={
-                "SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
-                "COVERAGE": coverage, "FORMAT": "image/tiff",
-                "CRS": "EPSG:2180", "RESPONSE_CRS": "EPSG:2180",
-                "BBOX": ",".join(f"{value:.2f}" for value in bounds),
-                "WIDTH": cols, "HEIGHT": rows,
-            })
+            response = session.get(GUGIK_NMT_WCS, timeout=120, params=params)
             response.raise_for_status()
+            return response
         except requests.RequestException as error:
             status = getattr(error.response, "status_code", None)
-            permanent = status is not None and status < 500 and status not in (408, 429)
-            kind = RejectedError if permanent else SourceError
-            raise kind(f"NMT GUGiK niedostępny: {error}") from error
+            permanent = status is not None and status < 500 and status != 429
+            if pause is None or permanent:
+                raise SourceError(f"NMT GUGiK niedostępny: {error}") from error
+            print(f"NMT GUGiK nie odpowiada, kolejna próba za {pause} s", flush=True)
+            time.sleep(pause)
+    raise AssertionError("nieosiągalne")
+
+
+def _gugik_tile(session: requests.Session, box: tuple, rows: int, cols: int, path: Path):
+    if not path.exists():
+        response = _get_gugik(session, {
+            "SERVICE": "WCS", "VERSION": "1.0.0", "REQUEST": "GetCoverage",
+            "COVERAGE": GUGIK_COVERAGE, "FORMAT": "image/tiff",
+            "CRS": "EPSG:2180", "RESPONSE_CRS": "EPSG:2180",
+            "BBOX": ",".join(f"{value:.2f}" for value in box),
+            "WIDTH": cols, "HEIGHT": rows,
+        })
         if response.content[:4] not in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
             raise SourceError(f"NMT GUGiK: odpowiedź nie jest GeoTIFF: {response.text[:200]}")
         partial = path.with_suffix(f".{os.getpid()}.part")
         partial.write_bytes(response.content)
         partial.replace(path)
-    try:
-        with rasterio.open(path) as src:
-            data, nodata = src.read(1).astype(np.float32), src.nodata
-    except rasterio.errors.RasterioError as error:
-        path.unlink()
-        raise SourceError(f"NMT GUGiK: uszkodzony plik: {error}") from error
-    if data.shape != (rows, cols):
-        path.unlink()
-        raise SourceError(f"NMT GUGiK: nieoczekiwany rozmiar {data.shape}")
-    if nodata is not None:
-        data[data == nodata] = np.nan
+    with rasterio.open(path) as src:
+        data = src.read(1).astype(np.float32)
+        if data.shape != (rows, cols):
+            raise SourceError(f"NMT GUGiK: nieoczekiwany rozmiar {data.shape}")
+        if src.nodata is not None:
+            data[data == src.nodata] = np.nan
     # Poza zasięgiem danych usługa zwraca zero albo duże wartości ujemne.
     data[(data == 0) | (data < -10)] = np.nan
     return data
 
 
-def _gugik_layer(
-    grid: Grid, cache: Path, coverage: str, wanted: np.ndarray, tile_cells: int, min_cells: int
-) -> np.ndarray:
-    """Fragmenty jednej warstwy NMT, które zawierają potrzebne komórki (`wanted`).
-
-    Geoportal bywa przeciążony i zrywa połączenia bez odpowiedzi, dlatego nieudany
-    fragment jest ponawiany po coraz dłuższych przerwach, a potem dzielony. Pobrane fragmenty zostają w `cache`, więc ponowne
-    uruchomienie kontynuuje pracę.
-    """
+def gugik_terrain(grid: Grid, cache: Path, *, tile_m: float = GUGIK_TILE_M) -> np.ndarray:
+    """NMT GUGiK przepróbkowany przez usługę WCS do rozdzielczości siatki."""
     out = np.full(grid.shape, np.nan, dtype=np.float32)
     session = requests.Session()
-    session.headers["Connection"] = "close"  # serwer zamyka bezczynne połączenia
     cache.mkdir(parents=True, exist_ok=True)
-    good: tuple[int, int, int, int] | None = None
-    size, done, shown, gaps = tile_cells, 0, 0, 0
-
-    def fetch(box: tuple[int, int, int, int]) -> None:
-        nonlocal good, size, done, shown, gaps
-        r0, c0, rows, cols = box
-        side = max(rows, cols)
-        pauses = GUGIK_PAUSES if side <= min_cells else GUGIK_PAUSES[:3]
-        data = None
-        if side <= size:
-            for pause in (*pauses, None):
-                try:
-                    data = _gugik_tile(session, grid, box, cache, coverage)
-                    break
-                except RejectedError:
-                    raise
-                except SourceError as failure:
-                    error = failure
-                    if pause is not None:
-                        print(f"NMT GUGiK nie odpowiada, kolejna próba za {pause} s", flush=True)
-                        time.sleep(pause)
-        if data is None and side > min_cells:
-            half = math.ceil(side / 2)
-            before = good
-            for r in range(r0, r0 + rows, half):
-                for c in range(c0, c0 + cols, half):
-                    fetch((r, c, min(half, r0 + rows - r), min(half, c0 + cols - c)))
-            if good != before and half < size:
-                size = half
-                print(f"NMT GUGiK: mniejsze fragmenty, {half * grid.cell / 1000:g} km", flush=True)
-            return
-        if data is None:
-            # Pojedyncza luka (np. za granicą) czy awaria całej usługi? Rozstrzyga
-            # ponowne pobranie fragmentu, który wcześniej się udał.
-            if good is None:
-                raise error
-            try:
-                _gugik_tile(session, grid, good, cache, coverage, refresh=True)
-            except SourceError:
-                raise SourceError(
-                    f"{error}\nPobrane fragmenty są zapisane; ponowne uruchomienie dokończy resztę."
-                ) from error
-            gaps += 1
-        else:
-            good = box
-            out[r0 : r0 + rows, c0 : c0 + cols] = data
-        done += rows * cols
-        percent = 100 * done // total
-        if percent >= shown + 5:
-            shown = percent
-            print(f"NMT GUGiK: {percent}%", flush=True)
-
-    boxes = [
-        (r, c, min(tile_cells, grid.rows - r), min(tile_cells, grid.cols - c))
-        for r in range(0, grid.rows, tile_cells)
-        for c in range(0, grid.cols, tile_cells)
-        if wanted[r : r + tile_cells, c : c + tile_cells].any()
-    ]
-    total = sum(rows * cols for _, _, rows, cols in boxes)
-    # Od środka: powiat na pewno leży w Polsce, a brzegi bufora mogą być za granicą.
-    boxes.sort(key=lambda b: math.hypot(b[0] + b[2] / 2 - grid.rows / 2,
-                                        b[1] + b[3] / 2 - grid.cols / 2))
-    for box in boxes:
-        fetch(box)
-    if gaps:
-        print(f"NMT GUGiK: {gaps} fragmentów bez odpowiedzi", flush=True)
+    size = max(1, int(tile_m / grid.cell))
+    with ThreadPoolExecutor(3) as pool:
+        jobs = []
+        for r0 in range(0, grid.rows, size):
+            for c0 in range(0, grid.cols, size):
+                rows, cols = min(size, grid.rows - r0), min(size, grid.cols - c0)
+                west, north = grid.x0 + c0 * grid.cell, grid.y0 - r0 * grid.cell
+                box = (west, north - rows * grid.cell, west + cols * grid.cell, north)
+                path = cache / f"nmt_{grid.cell:g}_{box[0]:.0f}_{box[3]:.0f}_{cols}x{rows}.tif"
+                job = pool.submit(_gugik_tile, session, box, rows, cols, path)
+                jobs.append((np.s_[r0 : r0 + rows, c0 : c0 + cols], job))
+        try:
+            for done, (part, job) in enumerate(jobs, 1):
+                out[part] = job.result()
+                if done % 20 == 0:
+                    print(f"NMT GUGiK: {done}/{len(jobs)} kafli", flush=True)
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     return out
 
 
-def gugik_terrain(
-    grid: Grid, cache: Path, required: np.ndarray | None = None,
-    *, tile_cells: int = 1000, small_cells: int = 200, min_cells: int = 125,
-) -> np.ndarray:
-    """NMT GUGiK w rozdzielczości siatki, z obu warstw wysokościowych usługi.
+def _bdot10k_package(teryt: str, cache: Path, layers: dict[str, list[str]]) -> dict[str, Any]:
+    """Wybrane warstwy z paczki BDOT10k powiatu (EPSG:2180); brak warstwy w paczce to błąd."""
+    try:
+        package = _download(
+            BDOT10K.format(woj=teryt[:2], pow=teryt), cache / "bdot10k" / f"{teryt}_GML.zip"
+        )
+    except requests.RequestException as error:
+        raise SourceError(f"BDOT10k niedostępny: {error}") from error
+    frames = {}
+    with zipfile.ZipFile(package) as archive, tempfile.TemporaryDirectory() as temporary:
+        for layer, columns in layers.items():
+            suffix = f"__{layer}.xml"
+            name = next((n for n in archive.namelist() if n.endswith(suffix)), None)
+            if name is None:
+                raise SourceError(f"Paczka BDOT10k {teryt} nie zawiera warstwy {layer}")
+            path = Path(temporary) / f"{layer}.gml"
+            with archive.open(name) as source, path.open("wb") as target:
+                shutil.copyfileobj(source, target, 1 << 20)
+            if not pyogrio.list_layers(path).size:
+                continue  # pusta warstwa nie ma nawet definicji obiektu
+            frame = pyogrio.read_dataframe(path, columns=columns)
+            if frame.crs is None or frame.crs.to_epsg() != 2180:
+                raise SourceError(f"BDOT10k {layer}: nieoczekiwany układ {frame.crs}")
+            frames[layer] = frame
+    return frames
 
-    Braki warstwy KRON86 uzupełnia EVRF2007 po wyrównaniu poziomu. Jeśli w obszarze
-    `required` (powiat) nadal czegoś brakuje, zapytania są ponawiane w fragmentach 2 km,
-    bo przy większych usługa może bez błędu oddać puste miejsce.
-    """
-    required = np.zeros(grid.shape, bool) if required is None else required
-    print("NMT GUGiK, warstwa KRON86", flush=True)
-    kron = _gugik_layer(grid, cache, GUGIK_KRON, np.ones(grid.shape, bool), tile_cells, min_cells)
-    evrf = np.full(grid.shape, np.nan, dtype=np.float32)
 
-    def missing() -> np.ndarray:
-        return np.isnan(kron) & np.isnan(evrf)
+def bdot10k_frames(
+    codes: Sequence[str], cache: Path, layers: dict[str, list[str]], required: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Warstwy BDOT10k wszystkich powiatów zestawu; paczki sąsiadów nie powtarzają obiektów."""
+    packages = []
+    for code in codes:
+        package = _bdot10k_package(code, cache, layers)
+        missing = [layer for layer in required if layer not in package]
+        if missing:
+            raise SourceError(
+                f"BDOT10k {code}: pusta warstwa {', '.join(missing)}; dane bez zmian"
+            )
+        packages.append(package)
+    return {
+        layer: pd.concat([p[layer] for p in packages if layer in p], ignore_index=True)
+        for layer in layers if any(layer in p for p in packages)
+    }
 
-    def report() -> None:
-        if required.any():
-            print(f"Pokrycie powiatu: {1 - missing()[required].mean():.1%}", flush=True)
 
-    report()
-    for layer, coverage, cells, only_required in (
-        (evrf, GUGIK_EVRF, tile_cells, False),
-        (kron, GUGIK_KRON, small_cells, True),
-        (evrf, GUGIK_EVRF, small_cells, True),
-    ):
-        wanted = missing() & required if only_required else missing()
-        if not wanted.any() or cells > tile_cells:
-            continue
-        name = "KRON86" if coverage == GUGIK_KRON else "EVRF2007"
-        print(f"NMT GUGiK, uzupełnianie z warstwy {name}", flush=True)
-        try:
-            extra = _gugik_layer(grid, cache, coverage, wanted, cells, min(cells, min_cells))
-        except SourceError as error:
-            print(f"Uwaga: warstwa {name}: {error}", flush=True)
-            continue
-        np.copyto(layer, extra, where=np.isnan(layer))
-        report()
-    both = np.isfinite(kron) & np.isfinite(evrf)
-    offset = float(np.median(kron[both] - evrf[both])) if both.any() else 0.0
-    return np.where(np.isnan(kron), evrf + offset, kron).astype(np.float32)
+def bdot10k_layers(codes: Sequence[str], cache: Path) -> tuple[Any, Any]:
+    """Las (z zagajnikami) i istniejące budynki powiatów z paczek BDOT10k."""
+    layers = {"OT_PTLZ_A": ["rodzaj"], "OT_BUBD_A": ["kategoriaIstnienia"]}
+    frames = bdot10k_frames(codes, cache, layers, required=tuple(layers))
+    trees, buildings = frames["OT_PTLZ_A"], frames["OT_BUBD_A"]
+    return trees[trees["rodzaj"].isin(BDOT10K_FOREST)], standing(buildings)
+
+
+def standing(buildings: Any) -> Any:
+    return buildings[buildings["kategoriaIstnienia"].isin(BDOT10K_STANDING)]
 
 
 def bdot10k_status(teryt: str) -> str:
-    """Sprawdza tylko dostępność paczki BDOT10k; model jeszcze z niej nie korzysta."""
+    """Sprawdza dostępność paczki BDOT10k bez pobierania."""
     url = BDOT10K.format(woj=teryt[:2], pow=teryt)
     try:
         with requests.get(url, stream=True, timeout=30) as response:
