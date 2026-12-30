@@ -27,3 +27,9 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
    różnią się tylko domyślne ścieżki, więc poprawki przenoś do obu repozytoriów.
    Kilka powiatów w jednym zestawie: `prepare --teryt 0261 0206 --name ...`.
 7. Wdrożenie na OVH: `deploy/compose.yml` (Caddy, HTTPS, hasło).
+8. Wiele obszarów w jednej aplikacji z logowaniem: `deploy/wiele.yml` (port 8002), `areas.py`
+   (paczki, wczytywanie na żądanie), `accounts.py` (konta), instrukcja `docs/how-to/kilka-powiatow.md`.
+   Nowe ścieżki z danymi dodawaj tylko do routera `api` w `app.py`, bo tam jest reguła dostępu.
+   Nazwy rodzajów syren są w danych (`siren_kinds` w `meta.json`), nie w kodzie.
+   Serwer `syreny.giswgorach.pl`: `deploy/syreny.yml`, `deploy/syreny.caddy`, instrukcja
+   `docs/how-to/wdrozenie-syreny.md`. Został panel administratora.

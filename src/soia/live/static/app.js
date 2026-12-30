@@ -19,12 +19,17 @@ const PLACE_HELP = {
   all: "Miejsca, które w modelu terenowym obejmą najwięcej osób spoza zasięgu. Pierwsze liczenie dla danej mocy trwa do minuty.",
 };
 
-let config, map, overlay, summary, layer = "coverage", adding = false, controller, toastTimer;
+let config, session, area, base, map, overlay, summary, layer = "coverage", adding = false, controller, toastTimer;
 const ops = new Map();          // nr_ref -> operacja (jeden format z CSV i API)
 const sirens = new Map(), proposals = new Map(), markers = new Map();
 
 async function api(path, options = {}) {
   const response = await fetch(path, options);
+  if (response.status === 401) {
+    keepDraft();
+    // Po zalogowaniu wracamy do tej samej mapy i analizy.
+    location.assign(`/logowanie?dalej=${encodeURIComponent(location.pathname + location.hash)}`);
+  }
   if (!response.ok) {
     let detail = `Błąd ${response.status}`;
     try {
@@ -70,7 +75,7 @@ async function refresh() {
   drawProposals();
   drawSirenList();
   try {
-    const next = await (await post("/api/scenario", { operations: operations() }, { signal: mine.signal })).json();
+    const next = await (await post(`${base}/scenario`, { operations: operations() }, { signal: mine.signal })).json();
     if (mine !== controller) return;
     summary = next;
     drawOverlay();
@@ -83,7 +88,7 @@ async function refresh() {
 }
 
 function drawOverlay() {
-  const url = `/api/render/${summary.key}/${layer}.png`;
+  const url = `${base}/render/${summary.key}/${layer}.png`;
   const next = L.imageOverlay(url, config.bounds, { className: "coverage" });
   const previous = overlay;
   overlay = next.addTo(map);
@@ -157,6 +162,13 @@ function drawMarkers() {
   }
 }
 
+// Obszar może mieć własne nazwy rodzajów syren; bez nich zostają nazwy z ewidencji.
+const sirenKind = (item) => config.siren_kinds[item.rodzaj_syreny] ?? item.rodzaj_syreny ?? "";
+const kindText = (item) => {
+  const own = config.siren_kinds[item.rodzaj_syreny];
+  return sirenKind(item) ? `<p>Rodzaj: <b>${esc(sirenKind(item))}</b>${own ? ` <span class="muted">(w ewidencji: ${esc(item.rodzaj_syreny)})</span>` : ""}</p>` : "";
+};
+
 function popup(ref) {
   const box = document.createElement("div");
   box.className = "popup";
@@ -179,7 +191,9 @@ function popup(ref) {
   const only = summary?.only_covered_by[ref];
   const power = [300, 600, 900, 1200].find((w) => item.moc_w <= w + 150) ?? 1200;
   box.innerHTML = `<h3>${esc(ref)}</h3>
-    <p>${esc([item.gmina, item.rodzaj_syreny].filter(Boolean).join(", "))}</p>
+    ${item.gmina ? `<p>${esc(item.gmina)}</p>` : ""}
+    ${kindText(item)}
+    ${item.wlasciciel ? `<p>Właściciel: <b>${esc(item.wlasciciel)}</b></p>` : ""}
     ${off ? "<p><b>Wyłączona w tym scenariuszu.</b></p>" : `<p>${only ? `Tylko ta syrena obejmuje <b>${nf.format(only)}</b> osób.` : "Jej zasięg pokrywają też inne syreny."}</p>
     <div class="row"><label>Moc <select>${[300, 600, 900, 1200].map((w) => `<option value="${w}"${w === power ? " selected" : ""}>${w} W</option>`).join("")}</select></label>
     <label>Wys. <input type="number" min="3" max="30" step="0.5" value="${esc(item.wysokosc_nad_terenem_m)}"> m</label></div>`}
@@ -271,7 +285,7 @@ async function findPlaces() {
   $("place").disabled = $("place-mode").disabled = true;
   $("place").textContent = "Liczę…";
   try {
-    const found = await (await post("/api/placement", { mode, operations: operations(), moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).json();
+    const found = await (await post(`${base}/placement`, { mode, operations: operations(), moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).json();
     showProposals(found.proposals, mode);
     $("place-help").textContent = mode === "all"
       ? `Sprawdzono ${nf.format(found.available)} miejsc. Poza zasięgiem jest ${nf.format(found.uncovered)} osób, propozycje obejmą ${nf.format(Math.round(found.proposals.reduce((sum, p) => sum + p.new_population, 0)))} z nich.`
@@ -328,7 +342,7 @@ function buildSirenList() {
     for (const ref of groups.get(name)) {
       const row = document.createElement("div");
       row.className = "siren-row";
-      row.innerHTML = `<input type="checkbox" aria-label="Syrena ${esc(ref)}"><button title="Pokaż na mapie">${esc(ref.replace(/^SOiA-/, ""))}</button><small></small>`;
+      row.innerHTML = `<input type="checkbox" aria-label="Syrena ${esc(ref)}"><button title="Pokaż na mapie">${esc(ref.replace(/^SOiA-/, ""))}<small>${esc([sirenKind(sirens.get(ref)), sirens.get(ref).wlasciciel].filter(Boolean).join(", "))}</small></button><small class="reach"></small>`;
       row.querySelector("input").onchange = (event) => { setActive(ref, event.target.checked); refresh(); };
       row.querySelector("button").onclick = () => {
         const item = current(ref);
@@ -351,7 +365,7 @@ function drawSirenList() {
       active += on;
       row.querySelector("input").checked = on;
       const only = on ? summary?.only_covered_by[ref] : 0;
-      row.querySelector("small").textContent = `${nf.format(current(ref).moc_w)} W${only ? `, wyłącznie ${nf.format(only)} os.` : ""}`;
+      row.querySelector(".reach").textContent = `${nf.format(current(ref).moc_w)} W${only ? `, wyłącznie ${nf.format(only)} os.` : ""}`;
     }
     all.checked = active === rows.size;
     all.indeterminate = active > 0 && active < rows.size;
@@ -365,7 +379,9 @@ function filterSirens() {
     const whole = name.toLocaleLowerCase("pl").includes(text);
     let shown = 0;
     for (const [ref, row] of rows) {
-      row.hidden = !(whole || ref.toLocaleLowerCase("pl").includes(text));
+      const siren = sirens.get(ref);
+      const words = [ref, sirenKind(siren), siren.wlasciciel ?? ""].join(" ").toLocaleLowerCase("pl");
+      row.hidden = !(whole || words.includes(text));
       shown += !row.hidden;
     }
     details.hidden = !shown;
@@ -391,14 +407,14 @@ async function mapClick({ latlng }) {
     const op = { operation: "add", nr_ref: ref, ...place, moc_w: +$("new-power").value, wysokosc_nad_terenem_m: +$("new-height").value, rodzaj_syreny: "cyfrowa", reason: "planowana lokalizacja" };
     setAdding(false);
     try {
-      await post("/api/point", { ...place, operations: [] });
+      await post(`${base}/point`, { ...place, operations: [] });
       ops.set(ref, op);
       refresh();
     } catch (error) { toast(error.message); }
     return;
   }
   try {
-    const found = await (await post("/api/point", { ...place, operations: operations() })).json();
+    const found = await (await post(`${base}/point`, { ...place, operations: operations() })).json();
     const rows = found.sirens.map((s) => `<tr><td>${esc(s.nr_ref)}</td><td>${pf.format(s.db)} dB</td><td>${pf.format(s.distance_m / 1000)} km</td></tr>`).join("");
     L.popup({ minWidth: 250 }).setLatLng(latlng).setContent(`<div class="popup"><h3>${esc(found.gmina.nazwa)}, ${nf.format(found.elevation_m)} m n.p.m.</h3>
       ${rows ? `<table>${rows}</table>` : "<p>Żadna syrena nie przekracza tu 52 dB(A).</p>"}
@@ -425,7 +441,8 @@ function loadOperations(list) {
 // Zapis jest w bazie na serwerze, a szkic bieżącej pracy w przeglądarce.
 let analysis = null;            // otwarta analiza: { id, name, saved: operacje z chwili zapisu }
 let analyses = [];
-const DRAFT = "soia-draft";
+const OLD_DRAFT = "soia-draft";    // zapis sprzed podziału na obszary
+const draftKey = () => `${OLD_DRAFT}:${area}:${session.user?.login ?? ""}`;
 const dirty = () => JSON.stringify(operations()) !== (analysis?.saved ?? "[]");
 const mayDiscard = () => !dirty() || confirm("Bieżące zmiany nie są zapisane i przepadną. Kontynuować?");
 const hashId = () => location.hash.match(/^#s=([\w-]+)$/)?.[1];
@@ -436,22 +453,23 @@ function setAnalysis(next) {
 }
 
 function keepDraft() {
+  if (!config) return;          // przed wczytaniem szkicu nie ma czego zachować
   const text = JSON.stringify({ operations: operations(), analysis });
   // Karta ma własny szkic; wspólny przydaje się po zamknięciu przeglądarki.
   for (const storage of [sessionStorage, localStorage]) {
-    try { storage.setItem(DRAFT, text); } catch { /* brak miejsca lub blokada */ }
+    try { storage.setItem(draftKey(), text); } catch { /* brak miejsca lub blokada */ }
   }
 }
 
 function readDraft() {
   for (const storage of [sessionStorage, localStorage]) {
     try {
-      const draft = JSON.parse(storage.getItem(DRAFT));
+      // Szkic należy do obszaru i użytkownika; starszy, wspólny, tylko bez logowania.
+      const draft = JSON.parse(storage.getItem(draftKey()) ?? (session.user ? null : storage.getItem(OLD_DRAFT)));
       if (Array.isArray(draft?.operations)) return draft;
     } catch { /* uszkodzony zapis */ }
   }
-  try { return { operations: JSON.parse(sessionStorage.getItem("soia-ops")) ?? [], analysis: null }; }
-  catch { return { operations: [], analysis: null }; }
+  return { operations: [], analysis: null };
 }
 
 function drawAnalysis() {
@@ -459,7 +477,8 @@ function drawAnalysis() {
   $("analysis").textContent = analysis
     ? `Otwarta analiza: ${analysis.name}${changed ? " (niezapisane zmiany)" : ""}`
     : changed ? "Zmiany nie są jeszcze zapisane jako analiza." : "Wprowadź zmiany i zapisz je pod własną nazwą.";
-  $("save").disabled = !changed;
+  $("save").disabled = !changed || analysis?.editable === false;
+  if (analysis?.editable === false) $("analysis").textContent += ". Należy do innej osoby; swoje zmiany zapisz jako nową analizę.";
   $("save-as").hidden = !analysis;
   $("new-analysis").hidden = !analysis && !ops.size;
   const list = $("analyses");
@@ -468,24 +487,25 @@ function drawAnalysis() {
     const li = document.createElement("li");
     if (item.id === analysis?.id) li.className = "current";
     const when = new Date(item.created).toLocaleString("pl-PL", { dateStyle: "short", timeStyle: "short" });
-    li.innerHTML = `<button class="link" title="Otwórz">${esc(item.name)}<small>${esc(when)}, liczba zmian: ${nf.format(item.changes)}</small></button><button class="link">Kopiuj link</button><button class="link">Usuń</button>`;
+    li.innerHTML = `<button class="link" title="Otwórz">${esc(item.name)}<small>${esc([item.author, when].filter(Boolean).join(", "))}, liczba zmian: ${nf.format(item.changes)}</small></button><button class="link">Kopiuj link</button><button class="link">Usuń</button>`;
     const [open, copy, remove] = li.children;
     open.onclick = () => openSaved(item.id);
     copy.onclick = () => copyLink(item.id);
     remove.onclick = () => removeAnalysis(item);
+    remove.hidden = !item.editable;
     list.append(li);
   }
   $("no-analyses").hidden = analyses.length > 0;
 }
 
 async function loadAnalyses() {
-  try { analyses = (await (await api("/api/scenarios")).json()).scenarios; }
+  try { analyses = (await (await api(`${base}/scenarios`)).json()).scenarios; }
   catch (error) { toast(error.message); }
   drawAnalysis();
 }
 
 async function copyLink(id) {
-  const link = `${location.origin}/#s=${id}`;
+  const link = `${location.origin}${location.pathname}#s=${id}`;
   try { await navigator.clipboard.writeText(link); toast("Link jest w schowku."); }
   catch { prompt("Skopiuj link:", link); }
 }
@@ -497,9 +517,9 @@ async function save(asNew) {
   const list = operations();
   try {
     const body = JSON.stringify({ name, operations: list });
-    const { id } = await (await api(target ? `/api/scenarios/${target.id}` : "/api/scenarios",
+    const { id } = await (await api(target ? `${base}/scenarios/${target.id}` : `${base}/scenarios`,
       { method: target ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body })).json();
-    setAnalysis({ id, name, saved: JSON.stringify(list) });
+    setAnalysis({ id, name, saved: JSON.stringify(list), editable: true });
     toast(`Zapisano: ${name}`);
   } catch (error) {
     if (target && error.status === 404) {
@@ -514,7 +534,7 @@ async function save(asNew) {
 async function removeAnalysis(item) {
   if (!confirm(`Usunąć analizę „${item.name}”? Tego nie można cofnąć.`)) return;
   try {
-    await api(`/api/scenarios/${item.id}`, { method: "DELETE" });
+    await api(`${base}/scenarios/${item.id}`, { method: "DELETE" });
     toast(`Usunięto: ${item.name}`);
   } catch (error) { if (error.status !== 404) return toast(error.message); }
   // Zmiany z usuniętej analizy zostają na mapie jako niezapisane.
@@ -537,7 +557,7 @@ function download(blob, name) {
 
 async function exportCsv() {
   try {
-    download(await (await post("/api/export", { operations: operations() })).blob(), `zmiany_syren_${config.teryt}.csv`);
+    download(await (await post(`${base}/export`, { operations: operations() })).blob(), `zmiany_syren_${config.teryt}.csv`);
   } catch (error) { toast(error.message); }
 }
 
@@ -548,7 +568,7 @@ async function makeReport() {
   button.textContent = "Przygotowuję raport, do minuty…";
   try {
     const name = analysis ? `${analysis.name}${dirty() ? " (z niezapisanymi zmianami)" : ""}` : "";
-    const pdf = await (await post("/api/report", { operations: operations(), name, threshold: +$("threshold").value, moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).blob();
+    const pdf = await (await post(`${base}/report`, { operations: operations(), name, threshold: +$("threshold").value, moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).blob();
     download(pdf, `raport_syren_${config.teryt}_${new Date().toLocaleDateString("sv")}.pdf`);
     toast("Raport jest w pobranych plikach.");
   } catch (error) { toast(error.message); }
@@ -561,7 +581,7 @@ async function importCsv(event) {
   event.target.value = "";
   if (!file) return;
   try {
-    const { operations: list } = await (await api("/api/import", { method: "POST", headers: { "Content-Type": "text/csv" }, body: file })).json();
+    const { operations: list } = await (await api(`${base}/import`, { method: "POST", headers: { "Content-Type": "text/csv" }, body: file })).json();
     if (!mayDiscard()) return;
     setAnalysis(null);
     if (loadOperations(list)) toast(`Wczytano zmiany: ${list.length}`);
@@ -574,8 +594,8 @@ async function openSaved(id) {
     return;
   }
   try {
-    const saved = await (await api(`/api/scenarios/${id}`)).json();
-    setAnalysis({ id, name: saved.name, saved: JSON.stringify(saved.operations) });
+    const saved = await (await api(`${base}/scenarios/${id}`)).json();
+    setAnalysis({ id, name: saved.name, saved: JSON.stringify(saved.operations), editable: saved.editable });
     if (loadOperations(saved.operations)) toast(`Otwarto: ${saved.name}`);
   } catch (error) {
     if (error.status === 404 && analysis?.id === id) analysis = null;
@@ -586,8 +606,62 @@ async function openSaved(id) {
   }
 }
 
+// -- obszar i konto ---------------------------------------------------------------
+async function logOut() {
+  if (config && !mayDiscard()) return;
+  try { await api("/api/logout", { method: "POST" }); } catch (error) { return toast(error.message); }
+  location.assign("/logowanie");
+}
+
+function drawAccount() {
+  const several = session.areas.length > 1;
+  $("account").hidden = !session.user && !several;
+  $("user").textContent = session.user?.name ?? "";
+  $("logout").hidden = !session.user;
+  $("logout").onclick = logOut;
+  $("area-label").hidden = !several || !area;
+  $("area").replaceChildren(...session.areas.map((item) => new Option(item.name, item.code, false, item.code === area)));
+  // Szkic zostaje w przeglądarce, więc zmiana obszaru niczego nie gubi.
+  $("area").onchange = () => location.assign(`/${$("area").value}/`);
+}
+
+function chooseArea() {
+  document.body.classList.add("choosing");
+  $("title").textContent = "Wybierz obszar";
+  const wrong = location.pathname !== "/";
+  $("subtitle").textContent = session.areas.length
+    ? wrong ? "Tego obszaru nie ma albo nie masz do niego dostępu. Możesz otworzyć:" : ""
+    : "Nie masz jeszcze przypisanego żadnego obszaru. Zwróć się do administratora.";
+  $("areas").replaceChildren(...session.areas.map((item) => {
+    const link = Object.assign(document.createElement("a"), { href: `/${item.code}/`, textContent: item.name });
+    const note = Object.assign(document.createElement("small"), { textContent: `TERYT ${item.code.replaceAll("-", ", ")}, dane z ${item.created}` });
+    link.append(note);
+    const li = document.createElement("li");
+    li.append(link);
+    return li;
+  }));
+}
+
+// Po uruchomieniu serwera pierwsze wczytanie obszaru trwa, więc pokazujemy, że praca trwa.
+function showWaiting() {
+  const began = Date.now();
+  return setInterval(() => {
+    const seconds = Math.round((Date.now() - began) / 1000);
+    if (seconds >= 2) $("subtitle").textContent = `Serwer przygotowuje dane tego obszaru, zwykle do minuty. Mapa otworzy się sama. Minęło ${seconds} s.`;
+  }, 500);
+}
+
 async function start() {
-  config = await (await api("/api/config")).json();
+  session = await (await api("/api/session")).json();
+  const wanted = location.pathname.match(/^\/([\d-]+)\/?$/)?.[1];
+  const only = !wanted && session.areas.length === 1 ? session.areas[0].code : null;
+  area = session.areas.find((item) => item.code === (wanted ?? only))?.code;
+  drawAccount();
+  if (!area) return chooseArea();
+  if (only) history.replaceState(null, "", `/${area}/${location.hash}`);
+  base = `/api/areas/${area}`;
+  const waiting = showWaiting();
+  try { config = await (await api(`${base}/config`)).json(); } finally { clearInterval(waiting); }
   document.title = `SOIA live: ${config.obszar}`;
   $("title").textContent = `Zasięg syren: ${config.obszar}`;
   $("subtitle").textContent = `TERYT ${config.powiaty.map((p) => p.teryt).join(", ")}, siatka ${nf.format(config.cell_m)} m, teren: ${config.terrain}`;

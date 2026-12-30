@@ -28,6 +28,9 @@ from .acoustics import (
 )
 from .dataset import Dataset
 
+# Pula wątków Numby nie jest reentrantna, a żądania HTTP i silniki różnych obszarów są współbieżne.
+_COMPUTE = threading.Lock()
+
 THRESHOLDS = (65, 70, 75)
 FOOTPRINT_CACHE = 2000
 SCENARIO_CACHE = 24
@@ -75,8 +78,7 @@ class Engine:
         self._to_2180 = Transformer.from_crs(4326, 2180, always_xy=True)
         self._footprints: OrderedDict[tuple, Footprint] = OrderedDict()
         self._results: OrderedDict[str, Result] = OrderedDict()
-        # Pula wątków Numby nie jest reentrantna, a żądania HTTP są współbieżne.
-        self._compute_lock = threading.Lock()
+        self._compute_lock = _COMPUTE
         self._cache_lock = threading.Lock()
         self.by_ref = {siren["nr_ref"]: siren for siren in dataset.sirens}
         self.bounds, self._pixel_index = self._web_mercator_index()

@@ -188,6 +188,9 @@ Tabela gmin pokazuje dodatkowo sumę każdego powiatu ziemskiego. Pokrycie teren
 zabudowy z BDOT10k są sprawdzane osobno dla każdego powiatu. Powiaty oddalone od siebie
 o więcej niż 20 km wymagają osobnych zestawów.
 
+Kilka osobnych zestawów w jednej aplikacji, z kontami i przypisanymi obszarami, opisuje
+[osobna instrukcja](kilka-powiatow.md).
+
 ## Wymiana z raportem JST
 
 Eksport CSV ma format z `docs/reference/inventory-updates.schema.json`, więc plik

@@ -98,6 +98,7 @@ def _sirens(data_root: Path, area: Any, powiat: Any) -> list[dict[str, Any]]:
             "moc_w": float(row["moc_w"]),
             "wysokosc_nad_terenem_m": float(row["wysokosc_nad_terenem_m"]),
             "rodzaj_syreny": row["rodzaj_syreny"],
+            "wlasciciel": row["wlasciciel"],
             "gsm": row["gsm_flag"] == "1",
             "gmina": row["gmina"],
             "in_powiat": bool(inside[i]),

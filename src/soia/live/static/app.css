@@ -37,6 +37,20 @@ button:disabled{opacity:.5;cursor:default}
 #analyses small{font-weight:400}
 .field select{display:block;width:100%;margin-top:4px}
 #place-all{width:100%;margin-top:8px}
+#account{margin-top:10px}
+#account .row{margin:6px 0 0}
+#areas{list-style:none;margin:10px 0 0;padding:0}
+#areas a{display:block;padding:10px 12px;margin-bottom:8px;border:1px solid #b9c1cb;border-radius:5px;color:var(--accent);font-weight:600;text-decoration:none}
+#areas a:hover{background:var(--soft)}
+#areas small{display:block;color:var(--muted);font-weight:400}
+.choosing{grid-template-columns:1fr}
+.choosing main,.choosing aside>*:not(header){display:none}
+.choosing aside,.login form{max-width:420px;width:100%;margin:12vh auto 0;border:0}
+.choosing aside{overflow:visible}
+.login{display:block;padding:0 18px}
+.login input{display:block;width:100%;margin:4px 0 12px;padding:8px 9px;border:1px solid #b9c1cb;border-radius:5px}
+.login h1{margin-bottom:12px}
+#error{color:var(--bad);min-height:1.45em}
 #siren-filter{width:100%;margin:8px 0;padding:6px 8px;border:1px solid #b9c1cb;border-radius:5px}
 #siren-list details{border-top:1px solid var(--line)}
 #siren-list summary{display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer}
@@ -46,7 +60,9 @@ button:disabled{opacity:.5;cursor:default}
 .siren-row{display:flex;align-items:center;gap:8px;padding:3px 0 3px 18px}
 .siren-row button{border:0;padding:2px 0;background:none;text-align:left;flex:1}
 .siren-row button:hover{text-decoration:underline}
-.siren-row small{color:var(--muted);text-align:right}
+.siren-row small{color:var(--muted)}
+.siren-row button small{display:block}
+.siren-row .reach{text-align:right}
 table{width:100%;border-collapse:collapse;margin-top:6px}
 th{font-weight:500;color:var(--muted);font-size:13px;text-align:right}
 tbody th{font-weight:600;color:var(--ink);font-size:14px;padding:8px 0 4px;border-top:1px solid var(--line)}

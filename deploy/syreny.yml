@@ -1,0 +1,39 @@
+# Serwer OVH: syreny.giswgorach.pl. Bez portów na zewnątrz, ruch przychodzi przez
+# Caddy z projektu Sophia (sieć `edge`). Instrukcja: docs/how-to/wdrozenie-syreny.md
+name: syreny
+
+services:
+  # Nazwa usługi jest też nazwą w sieci `edge`, wspólnej z innymi projektami.
+  syreny:
+    image: soia-wiele:1
+    pull_policy: never           # obraz przychodzi z komputera przez `docker load`
+    restart: unless-stopped
+    command: ["serve", "--host", "0.0.0.0", "--areas", "/areas", "--state", "/state"]
+    environment:
+      NUMBA_NUM_THREADS: 4
+      # Port widać tylko w sieci `edge`, a Caddy sam ustawia adres klienta.
+      # Bez tego limit nieudanych logowań liczyłby wszystkich jako jeden adres.
+      FORWARDED_ALLOW_IPS: "*"
+    networks: [edge]
+    volumes:
+      - ./paczki:/paczki:ro
+      - areas:/areas
+      - state:/state
+      - numba:/var/cache/numba   # skompilowane obliczenia zostają po wymianie kontenera
+    mem_limit: 2g                # serwer ma 12 GB i dzieli je z Sophią i Karoliną
+    memswap_limit: 2g
+    cpus: 4
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+networks:
+  edge:
+    external: true
+
+volumes:
+  areas:
+  state:
+  numba:

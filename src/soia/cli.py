@@ -66,11 +66,89 @@ def _parser() -> argparse.ArgumentParser:
                 "--manifest", type=Path, default=Path("data/manifests/data-manifest.json")
             )
     serve = live_commands.add_parser("serve", help="uruchom interfejs WWW")
-    serve.add_argument("--data", type=Path, default=Path("data/live/2403"))
+    serve.add_argument("--data", type=Path, help="jeden zestaw danych, bez logowania; domyślnie data/live/2403")
+    serve.add_argument("--areas", type=Path, help="katalog wielu obszarów; włącza logowanie")
+    serve.add_argument("--max-loaded", type=int, default=4, help="ile obszarów trzymać w pamięci")
     serve.add_argument("--state", type=Path, default=Path("outputs/live-state"))
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+
+    pack = live_commands.add_parser("pack", help="spakuj zestaw danych do jednego pliku")
+    pack.add_argument("--data", type=Path, required=True)
+    pack.add_argument("--output", type=Path, default=Path("dist"))
+    pack.add_argument("--siren-kinds", nargs="+", metavar="EWIDENCJA=NAZWA", default=[],
+                      help="nazwy rodzajów syren, np. analogowa=mechaniczna")
+    install = live_commands.add_parser("install", help="sprawdź paczkę i przełącz na nią obszar")
+    install.add_argument("package", type=Path)
+    rollback = live_commands.add_parser("rollback", help="wróć do poprzedniej wersji obszaru")
+    rollback.add_argument("area")
+    listing = live_commands.add_parser("areas", help="pokaż wgrane obszary")
+    for step in (install, rollback, listing):
+        step.add_argument("--areas", type=Path, required=True)
+
+    user = live_commands.add_parser("user", help="konta i przypisane obszary")
+    user_commands = user.add_subparsers(dest="user_command", required=True)
+    for name, text in (
+        ("add", "załóż konto i pokaż jednorazowy kod do ustawienia hasła"),
+        ("reset", "unieważnij hasło i sesje, pokaż nowy kod"),
+        ("grant", "przypisz obszary"), ("revoke", "odbierz obszary"),
+        ("disable", "zablokuj konto"), ("enable", "odblokuj konto"), ("list", "pokaż konta"),
+    ):
+        step = user_commands.add_parser(name, help=text)
+        step.add_argument("--state", type=Path, default=Path("outputs/live-state"))
+        if name != "list":
+            step.add_argument("login")
+        if name in {"add", "reset"}:
+            step.add_argument("--url", default="http://localhost:8000", help="adres aplikacji do linku")
+        if name in {"add", "grant", "revoke"}:
+            step.add_argument("--area", nargs="+", default=[], required=name != "add")
+        if name == "add":
+            step.add_argument("--name", default="", help="imię i nazwisko lub jednostka")
+            step.add_argument("--admin", action="store_true", help="dostęp do wszystkich obszarów")
     return parser
+
+
+def _live_users(args: argparse.Namespace) -> None:
+    from .live.accounts import AccountError, Accounts
+    from .live.areas import CODE
+
+    if wrong := [a for a in getattr(args, "area", []) if not CODE.fullmatch(a)]:
+        raise AccountError(f"Niepoprawny kod obszaru: {', '.join(wrong)}")
+    accounts, command = Accounts(args.state / "accounts.sqlite"), args.user_command
+    if command == "list":
+        print(json.dumps(accounts.list(), ensure_ascii=False, indent=2))
+        return
+    if command in {"add", "reset"}:
+        code = (accounts.add(args.login, args.name, args.area, args.admin)
+                if command == "add" else accounts.reset(args.login))
+        print("Jednorazowy link do ustawienia hasła, ważny 7 dni:")
+        print(f"{args.url.rstrip('/')}/logowanie#kod={code}")
+        return
+    if command == "grant":
+        accounts.grant(args.login, args.area)
+    elif command == "revoke":
+        accounts.revoke(args.login, args.area)
+    else:
+        accounts.set_active(args.login, command == "enable")
+    print("Zapisano.")
+
+
+def _live_areas(args: argparse.Namespace) -> None:
+    from .live import areas
+
+    if args.live_command == "pack":
+        pairs = [item.partition("=") for item in args.siren_kinds]
+        if any(not name or not label for name, _, label in pairs):
+            raise areas.PackageError("Nazwy rodzajów podaj jako EWIDENCJA=NAZWA")
+        result = areas.pack(args.data, args.output, {name: label for name, _, label in pairs})
+    elif args.live_command == "install":
+        result = areas.install(args.package, args.areas)
+    elif args.live_command == "rollback":
+        result = areas.rollback(args.areas, args.area)
+    else:
+        known = areas.Areas(args.areas)
+        result = [{**known.describe(c), "versions": areas.versions(args.areas, c)} for c in known.codes()]
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 def _live(args: argparse.Namespace) -> None:
@@ -80,7 +158,15 @@ def _live(args: argparse.Namespace) -> None:
 
             from .live.app import create_app
 
-            uvicorn.run(create_app(args.data, args.state), host=args.host, port=args.port)
+            app = create_app(args.data, args.state, areas_dir=args.areas,
+                             max_loaded=args.max_loaded, preload=args.areas is not None)
+            uvicorn.run(app, host=args.host, port=args.port)
+            return
+        if args.live_command == "user":
+            _live_users(args)
+            return
+        if args.live_command in {"pack", "install", "rollback", "areas"}:
+            _live_areas(args)
             return
         from .live.prepare import (
             add_national_models,

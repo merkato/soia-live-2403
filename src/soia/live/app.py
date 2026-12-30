@@ -1,4 +1,8 @@
-"""API i interfejs WWW modelu interaktywnego."""
+"""API i interfejs WWW modelu interaktywnego.
+
+Dwa tryby: jeden zestaw danych bez logowania (własny komputer) albo katalog obszarów
+z logowaniem, w którym użytkownik otwiera tylko przypisane mu obszary.
+"""
 
 from __future__ import annotations
 
@@ -12,18 +16,20 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from soia.data import write_csv
 from soia.inventory import InventoryUpdateError, read_updates
 
-from .dataset import load_dataset
+from .accounts import AccountError, Accounts, TooManyAttempts, User
+from .areas import CODE, Areas, area_label
 from .engine import Engine
 from .report import build_report
 
@@ -33,6 +39,21 @@ CSV_FIELDS = [
     "wysokosc_nad_terenem_m", "reason",
 ]
 MAX_BODY = 512 * 1024
+SESSION_COOKIE = "soia_sesja"
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+PAGE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    # Kody haseł są w części adresu po #, a ta i tak nie trafia do nagłówka Referer.
+    # OpenStreetMap wymaga adresu strony, więc nie można go wyłączyć całkiem.
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy": (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'self'; object-src 'none'; img-src 'self' data: blob: "
+        "https://tile.openstreetmap.org https://mapy.geoportal.gov.pl"
+    ),
+}
 
 
 class Operation(BaseModel):
@@ -81,88 +102,177 @@ class SavedScenario(Scenario):
     name: str = Field(min_length=1, max_length=120)
 
 
+class Credentials(BaseModel):
+    login: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=400)
+
+
+class NewPassword(BaseModel):
+    code: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=400)
+
+
 class ScenarioStore:
+    """Zapisane analizy; każda należy do jednego obszaru i ma autora (pusty bez logowania)."""
+
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         with closing(self._connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS scenarios "
-                "(id TEXT PRIMARY KEY, name TEXT, created TEXT, operations TEXT)"
+                "(id TEXT PRIMARY KEY, name TEXT, created TEXT, operations TEXT, "
+                "area TEXT, author TEXT)"
             )
+            known = {row[1] for row in db.execute("PRAGMA table_info(scenarios)")}
+            for column in ("area", "author"):
+                if column not in known:
+                    db.execute(f"ALTER TABLE scenarios ADD COLUMN {column} TEXT")
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=10)
 
-    def save(self, scenario: SavedScenario) -> str:
+    def adopt(self, area: str) -> None:
+        """Zapisy sprzed podziału na obszary należą do jedynego obszaru, jaki wtedy był."""
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE scenarios SET area=? WHERE area IS NULL", (area,))
+
+    def save(self, area: str, author: str, scenario: SavedScenario) -> str:
         identifier = secrets.token_urlsafe(9)
         with closing(self._connect()) as db, db:
             db.execute(
-                "INSERT INTO scenarios VALUES (?,?,?,?)",
+                "INSERT INTO scenarios(id,name,created,operations,area,author) VALUES (?,?,?,?,?,?)",
                 (identifier, scenario.name, datetime.now(UTC).isoformat(timespec="seconds"),
-                 json.dumps(scenario.rows(), ensure_ascii=False)),
+                 json.dumps(scenario.rows(), ensure_ascii=False), area, author),
             )
         return identifier
 
-    def replace(self, identifier: str, scenario: SavedScenario) -> bool:
+    def replace(self, area: str, identifier: str, scenario: SavedScenario) -> bool:
         with closing(self._connect()) as db, db:
             return db.execute(
-                "UPDATE scenarios SET name=?, created=?, operations=? WHERE id=?",
+                "UPDATE scenarios SET name=?, created=?, operations=? WHERE id=? AND area=?",
                 (scenario.name, datetime.now(UTC).isoformat(timespec="seconds"),
-                 json.dumps(scenario.rows(), ensure_ascii=False), identifier),
+                 json.dumps(scenario.rows(), ensure_ascii=False), identifier, area),
             ).rowcount > 0
 
-    def delete(self, identifier: str) -> bool:
+    def delete(self, area: str, identifier: str) -> bool:
         with closing(self._connect()) as db, db:
-            return db.execute("DELETE FROM scenarios WHERE id=?", (identifier,)).rowcount > 0
+            return db.execute(
+                "DELETE FROM scenarios WHERE id=? AND area=?", (identifier, area)
+            ).rowcount > 0
 
-    def list(self) -> list[dict]:
+    def list(self, area: str) -> list[dict]:
         """Zapisane analizy od ostatnio zapisanej; `created` to czas ostatniego zapisu."""
         with closing(self._connect()) as db:
             rows = db.execute(
-                "SELECT id,name,created,operations FROM scenarios ORDER BY created DESC, rowid DESC"
+                "SELECT id,name,created,operations,author FROM scenarios WHERE area=? "
+                "ORDER BY created DESC, rowid DESC", (area,)
             ).fetchall()
         return [
-            {"id": row[0], "name": row[1], "created": row[2], "changes": len(json.loads(row[3]))}
+            {"id": row[0], "name": row[1], "created": row[2], "changes": len(json.loads(row[3])),
+             "author": row[4] or ""}
             for row in rows
         ]
 
-    def load(self, identifier: str) -> dict | None:
+    def load(self, area: str, identifier: str) -> dict | None:
         with closing(self._connect()) as db:
             row = db.execute(
-                "SELECT id,name,created,operations FROM scenarios WHERE id=?", (identifier,)
+                "SELECT id,name,created,operations,author FROM scenarios WHERE id=? AND area=?",
+                (identifier, area),
             ).fetchone()
         if row is None:
             return None
-        return {"id": row[0], "name": row[1], "created": row[2], "operations": json.loads(row[3])}
+        return {"id": row[0], "name": row[1], "created": row[2],
+                "operations": json.loads(row[3]), "author": row[4] or ""}
 
 
-def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> FastAPI:
+def current_user(request: Request) -> User | None:
+    """Zalogowany użytkownik; None tylko w trybie bez logowania."""
+    accounts = request.app.state.accounts
+    if accounts is None:
+        return None
+    user = accounts.user(request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        raise HTTPException(401, "Zaloguj się, aby kontynuować")
+    return user
+
+
+CurrentUser = Annotated[User | None, Depends(current_user)]
+
+
+def area_engine(area: str, user: CurrentUser, request: Request) -> Engine:
+    """Silnik obszaru; cudzy obszar wygląda tak samo jak nieistniejący."""
+    allowed = user is None or user.may_open(area)
+    engine = request.app.state.areas.get(area) if allowed else None
+    if engine is None:
+        raise HTTPException(404, "Nie ma takiego obszaru albo nie masz do niego dostępu")
+    return engine
+
+
+AreaEngine = Annotated[Engine, Depends(area_engine)]
+
+
+def create_app(
+    data_dir: Path | None = None, state_dir: Path | None = None, *,
+    areas_dir: Path | None = None, max_loaded: int = 4, preload: bool = False,
+) -> FastAPI:
+    """`areas_dir` włącza wiele obszarów i zawsze wymaga logowania."""
+    if data_dir and areas_dir:
+        raise ValueError("Podaj jeden zestaw danych albo katalog obszarów, nie oba")
     data_dir = data_dir or Path(os.environ.get("SOIA_LIVE_DATA", "data/live/2403"))
     state_dir = state_dir or Path(os.environ.get("SOIA_LIVE_STATE", "outputs/live-state"))
+    login_required = areas_dir is not None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.engine = Engine(load_dataset(data_dir))
+        app.state.areas = Areas(areas_dir or data_dir, max_loaded)
         app.state.store = ScenarioStore(state_dir / "scenarios.sqlite")
+        app.state.accounts = Accounts(state_dir / "accounts.sqlite") if login_required else None
+        if not login_required:
+            if not app.state.areas.single:
+                raise FileNotFoundError(
+                    f"Brak danych powiatu w {data_dir}. Uruchom najpierw: soia live prepare"
+                )
+            [code] = app.state.areas.codes()
+            app.state.areas.get(code)
+            app.state.store.adopt(code)
+        stop = threading.Event()
+        if preload:
+            # W tle, żeby strona logowania działała od razu.
+            threading.Thread(target=app.state.areas.preload, args=(stop,), daemon=True).start()
         yield
+        stop.set()
 
-    app = FastAPI(title="SOIA live", lifespan=lifespan, docs_url="/api/docs", redoc_url=None)
+    app = FastAPI(
+        title="SOIA live", lifespan=lifespan, redoc_url=None,
+        docs_url=None if login_required else "/api/docs",
+        openapi_url=None if login_required else "/openapi.json",
+    )
     app.add_middleware(GZipMiddleware, minimum_size=2000)
 
     report_lock = threading.Lock()
 
-    def engine() -> Engine:
-        return app.state.engine
+    # Reguła dostępu obejmuje całą grupę, więc nowa ścieżka nie może jej pominąć.
+    api = APIRouter(prefix="/api/areas/{area}", dependencies=[Depends(area_engine)])
 
     @app.middleware("http")
-    async def limit_body(request: Request, call_next):
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
+    async def guard(request: Request, call_next):
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if "transfer-encoding" in request.headers:
+                return JSONResponse({"detail": "Żądanie musi podać długość"}, status_code=411)
+            # Przeglądarka podaje źródło strony; obca strona nie może działać w cudzej sesji.
+            origin = request.headers.get("origin")
+            if origin is not None and urlsplit(origin).netloc != request.headers.get("host"):
+                return JSONResponse({"detail": "Niedozwolone źródło żądania"}, status_code=403)
+        length = request.headers.get("content-length") or "0"
+        if not length.isdecimal() or int(length) > MAX_BODY:
             return JSONResponse({"detail": "Zbyt duże żądanie"}, status_code=413)
         response = await call_next(request)
         if request.url.path.startswith("/static/"):
             # Po aktualizacji przeglądarka nie może łączyć nowej strony ze starym skryptem.
             response.headers["Cache-Control"] = "no-cache"
+        elif request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     @app.exception_handler(InventoryUpdateError)
@@ -171,73 +281,122 @@ def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> F
 
     @app.get("/api/health")
     def health() -> dict:
-        return {"status": "ok", "teryt": engine().data.meta["teryt"]}
+        return {"status": "ok"} if login_required else {
+            "status": "ok", "teryt": app.state.areas.codes()[0]
+        }
 
-    @app.get("/api/config")
-    def config() -> dict:
-        eng = engine()
-        meta = eng.data.meta
+    # -- logowanie ------------------------------------------------------------------------
+
+    def open_session(request: Request, token: str) -> JSONResponse:
+        response = JSONResponse({"status": "ok"})
+        response.set_cookie(
+            SESSION_COOKIE, token, httponly=True, samesite="lax",
+            secure=request.url.hostname not in LOCAL_HOSTS,
+        )
+        return response
+
+    @app.get("/api/session")
+    def session(user: CurrentUser) -> dict:
+        areas = app.state.areas
+        codes = [c for c in areas.codes() if user is None or user.may_open(c)]
+        return {
+            "user": user and {"login": user.login, "name": user.name, "admin": user.admin},
+            "areas": [found for c in codes if (found := areas.describe(c))],
+        }
+
+    if login_required:
+        @app.post("/api/login")
+        def log_in(body: Credentials, request: Request) -> JSONResponse:
+            address = request.client.host if request.client else ""
+            try:
+                token = app.state.accounts.log_in(body.login, body.password, address)
+            except TooManyAttempts as error:
+                raise HTTPException(429, str(error)) from error
+            if token is None:
+                raise HTTPException(401, "Niepoprawny login lub hasło")
+            return open_session(request, token)
+
+        @app.post("/api/password")
+        def set_password(body: NewPassword, request: Request) -> JSONResponse:
+            try:
+                token = app.state.accounts.set_password(body.code, body.password)
+            except AccountError as error:
+                raise HTTPException(422, str(error)) from error
+            return open_session(request, token)
+
+        @app.post("/api/logout")
+        def log_out(request: Request) -> JSONResponse:
+            app.state.accounts.log_out(request.cookies.get(SESSION_COOKIE))
+            response = JSONResponse({"status": "ok"})
+            response.delete_cookie(SESSION_COOKIE)
+            return response
+
+    # -- obszar ---------------------------------------------------------------------------
+    @api.get("/config")
+    def config(engine: AreaEngine) -> dict:
+        meta = engine.data.meta
         return {
             "teryt": meta["teryt"],
             "nazwa": meta["nazwa"],
-            "obszar": meta.get("obszar") or f"powiat {meta['nazwa']}",
+            "obszar": area_label(meta),
+            "siren_kinds": meta.get("siren_kinds") or {},
             "powiaty": meta.get("powiaty") or [{"teryt": meta["teryt"], "nazwa": meta["nazwa"]}],
             "sources": meta["sources"],
             "created": meta["created"],
-            "cell_m": eng.data.grid.cell,
+            "cell_m": engine.data.grid.cell,
             "terrain": meta["terrain"],
-            "bounds": eng.bounds,
-            "boundary": eng.data.boundary,
-            "sirens": eng.data.sirens,
-            "proposals": eng.data.proposals,
-            "params": eng.params.as_dict(),
-            "v10_population": eng.v10_population,
-            "placement": eng.data.v10_loss is not None and eng.data.risk is not None,
+            "bounds": engine.bounds,
+            "boundary": engine.data.boundary,
+            "sirens": engine.data.sirens,
+            "proposals": engine.data.proposals,
+            "params": engine.params.as_dict(),
+            "v10_population": engine.v10_population,
+            "placement": engine.data.v10_loss is not None and engine.data.risk is not None,
         }
 
-    @app.post("/api/scenario")
-    def scenario(body: Scenario) -> dict:
-        return engine().evaluate(body.rows()).summary
+    @api.post("/scenario")
+    def scenario(engine: AreaEngine, body: Scenario) -> dict:
+        return engine.evaluate(body.rows()).summary
 
-    @app.get("/api/render/{key}/{layer}.png")
-    def render(key: str, layer: str) -> Response:
-        result = engine().result(key)
+    @api.get("/render/{key}/{layer}.png")
+    def render(engine: AreaEngine, key: str, layer: str) -> Response:
+        result = engine.result(key)
         if result is None:
             raise HTTPException(404, "Scenariusz nie jest już w pamięci; przelicz go ponownie")
         try:
-            image = engine().render(result, layer)
+            image = engine.render(result, layer)
         except KeyError as error:
             raise HTTPException(404, "Nieznana warstwa") from error
         return Response(image, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
-    @app.post("/api/point")
-    def point(body: PointQuery) -> dict:
-        return engine().point(body.lon, body.lat, body.rows())
+    @api.post("/point")
+    def point(engine: AreaEngine, body: PointQuery) -> dict:
+        return engine.point(body.lon, body.lat, body.rows())
 
-    @app.post("/api/placement")
-    def place(body: PlacementQuery) -> dict:
-        return engine().place(body.rows(), body.mode, body.moc_w, body.count, body.masts)
+    @api.post("/placement")
+    def place(engine: AreaEngine, body: PlacementQuery) -> dict:
+        return engine.place(body.rows(), body.mode, body.moc_w, body.count, body.masts)
 
-    @app.post("/api/report")
-    def report(body: ReportQuery) -> Response:
+    @api.post("/report")
+    def report(engine: AreaEngine, body: ReportQuery) -> Response:
         # Raport trzyma w pamięci kilka map naraz, więc powstaje jeden na raz.
         with report_lock:
             pdf = build_report(
-                engine(), body.rows(), name=body.name, threshold=body.threshold,
+                engine, body.rows(), name=body.name, threshold=body.threshold,
                 power=body.moc_w, count=body.count, masts=body.masts,
             )
         return Response(pdf, media_type="application/pdf")
 
-    @app.post("/api/export", response_class=PlainTextResponse)
-    def export(body: Scenario) -> Response:
+    @api.post("/export", response_class=PlainTextResponse)
+    def export(engine: AreaEngine, body: Scenario) -> Response:
         rows = body.rows()
-        engine().apply(rows)
+        engine.apply(rows)
         for row in rows:
             if row["operation"] == "disable":
                 for name in ("lat", "lon", "moc_w", "wysokosc_nad_terenem_m", "rodzaj_syreny"):
                     row[name] = None
             if row["operation"] == "add":
-                row["teryt_gmi"] = engine().gmina_at(row["lon"], row["lat"])["teryt"]
+                row["teryt_gmi"] = engine.gmina_at(row["lon"], row["lat"])["teryt"]
                 row["rodzaj_syreny"] = row["rodzaj_syreny"] or "cyfrowa"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "zmiany.csv"
@@ -245,8 +404,8 @@ def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> F
             text = path.read_text(encoding="utf-8")
         return Response(text, media_type="text/csv; charset=utf-8")
 
-    @app.post("/api/import")
-    async def import_csv(request: Request) -> dict:
+    @api.post("/import")
+    async def import_csv(engine: AreaEngine, request: Request) -> dict:
         content = await request.body()
         if len(content) > MAX_BODY:
             raise HTTPException(413, "Zbyt duży plik")
@@ -266,40 +425,83 @@ def create_app(data_dir: Path | None = None, state_dir: Path | None = None) -> F
             parsed = Scenario.model_validate({"operations": cleaned})
         except ValueError as error:
             raise InventoryUpdateError(f"Niepoprawny CSV: {error}") from error
-        engine().apply(parsed.rows())
+        engine.apply(parsed.rows())
         return parsed.model_dump()
 
-    @app.post("/api/scenarios", status_code=201)
-    def save(body: SavedScenario) -> dict:
-        engine().apply(body.rows())
-        return {"id": app.state.store.save(body)}
-
-    @app.get("/api/scenarios")
-    def saved_list() -> dict:
-        return {"scenarios": app.state.store.list()}
-
-    @app.put("/api/scenarios/{identifier}")
-    def replace(identifier: str, body: SavedScenario) -> dict:
-        engine().apply(body.rows())
-        if not app.state.store.replace(identifier, body):
-            raise HTTPException(404, "Nie ma takiego scenariusza")
-        return {"id": identifier}
-
-    @app.delete("/api/scenarios/{identifier}", status_code=204)
-    def delete(identifier: str) -> None:
-        if not app.state.store.delete(identifier):
-            raise HTTPException(404, "Nie ma takiego scenariusza")
-
-    @app.get("/api/scenarios/{identifier}")
-    def load(identifier: str) -> dict:
-        found = app.state.store.load(identifier)
+    def saved(area: str, identifier: str) -> dict:
+        found = app.state.store.load(area, identifier)
         if found is None:
             raise HTTPException(404, "Nie ma takiego scenariusza")
         return found
 
+    def may_change(user: User | None, author: str) -> bool:
+        return user is None or user.admin or author == user.login
+
+    def owned(area: str, identifier: str, user: User | None) -> None:
+        """Analizę zmienia autor lub administrator; pozostali mogą zapisać ją jako nową."""
+        if not may_change(user, saved(area, identifier)["author"]):
+            raise HTTPException(403, "Tę analizę może zmienić tylko jej autor. Zapisz ją jako nową.")
+
+    @api.post("/scenarios", status_code=201)
+    def save(area: str, engine: AreaEngine, user: CurrentUser, body: SavedScenario) -> dict:
+        engine.apply(body.rows())
+        return {"id": app.state.store.save(area, user.login if user else "", body)}
+
+    @api.get("/scenarios")
+    def saved_list(area: str, user: CurrentUser) -> dict:
+        names = {u["login"]: u["name"] for u in app.state.accounts.list()} if user else {}
+        return {"scenarios": [
+            {**item, "author": names.get(item["author"], item["author"]),
+             "editable": may_change(user, item["author"])}
+            for item in app.state.store.list(area)
+        ]}
+
+    @api.put("/scenarios/{identifier}")
+    def replace(area: str, engine: AreaEngine, user: CurrentUser, identifier: str,
+                body: SavedScenario) -> dict:
+        owned(area, identifier, user)
+        engine.apply(body.rows())
+        if not app.state.store.replace(area, identifier, body):
+            raise HTTPException(404, "Nie ma takiego scenariusza")
+        return {"id": identifier}
+
+    @api.delete("/scenarios/{identifier}", status_code=204)
+    def delete(area: str, user: CurrentUser, identifier: str) -> None:
+        owned(area, identifier, user)
+        if not app.state.store.delete(area, identifier):
+            raise HTTPException(404, "Nie ma takiego scenariusza")
+
+    @api.get("/scenarios/{identifier}")
+    def load(area: str, user: CurrentUser, identifier: str) -> dict:
+        found = saved(area, identifier)
+        return {key: found[key] for key in ("id", "name", "created", "operations")} | {
+            "editable": may_change(user, found["author"])
+        }
+
+    app.include_router(api)
+
+    # -- strony: same nie zawierają danych, więc nie wymagają logowania ---------------------
+
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(STATIC / "index.html", headers=PAGE_HEADERS)
+
+    @app.get("/logowanie", include_in_schema=False)
+    def login_page() -> FileResponse:
+        return FileResponse(STATIC / "login.html", headers=PAGE_HEADERS)
+
+    # Adres obszaru to jego kod, np. /2403/ albo /0206-0261/.
+    @app.get("/{area}/", include_in_schema=False)
+    def area_page(area: str) -> FileResponse:
+        if not CODE.fullmatch(area):
+            raise HTTPException(404, "Nie ma takiej strony")
+        return index()
+
+    @app.get("/{area}", include_in_schema=False)
+    def area_page_without_slash(area: str) -> RedirectResponse:
+        if not CODE.fullmatch(area):
+            raise HTTPException(404, "Nie ma takiej strony")
+        return RedirectResponse(f"/{area}/")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

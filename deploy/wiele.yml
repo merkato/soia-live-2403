@@ -1,0 +1,21 @@
+# Kilka obszarów w jednej aplikacji, z logowaniem; na razie tylko pod adresem 127.0.0.1.
+name: soia-wiele
+
+services:
+  app:
+    image: soia-wiele:1
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.live
+    # Katalog paczek należy do użytkownika komputera, a nie do użytkownika obrazu.
+    user: "0"
+    command: ["serve", "--host", "0.0.0.0", "--areas", "/areas", "--state", "/state"]
+    ports: ["127.0.0.1:${SOIA_PORT:-8002}:8000"]
+    volumes:
+      - ../dist:/paczki:ro
+      - areas:/areas
+      - state:/state
+
+volumes:
+  areas:
+  state:

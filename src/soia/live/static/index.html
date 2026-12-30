@@ -13,6 +13,11 @@
   <header>
     <h1 id="title">SOIA live</h1>
     <p id="subtitle">Wczytywanie danych…</p>
+    <ul id="areas"></ul>
+    <div id="account" hidden>
+      <label id="area-label" class="field" hidden>Obszar <select id="area"></select></label>
+      <div class="row"><span id="user" class="muted"></span><button id="logout" class="link" hidden>Wyloguj</button></div>
+    </div>
   </header>
 
   <section aria-live="polite">
@@ -93,7 +98,7 @@
 
   <section>
     <h2>Włączone syreny</h2>
-    <input id="siren-filter" type="search" placeholder="Szukaj gminy lub numeru" aria-label="Szukaj syreny">
+    <input id="siren-filter" type="search" placeholder="Gmina, numer, rodzaj lub właściciel" aria-label="Szukaj syreny">
     <div id="siren-list"></div>
   </section>
 

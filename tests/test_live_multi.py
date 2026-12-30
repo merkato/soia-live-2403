@@ -106,6 +106,7 @@ def test_prepare_builds_one_dataset(layers, tmp_path, monkeypatch):
     assert [g["nazwa"] for g in data.meta["gminy"]] == ["Alfa", "Beta", "Miasto"]
     assert float(data.population.sum()) == 111.5       # bez domu poza obszarem
     assert [s["in_powiat"] for s in data.sirens] == [True, True, True, False]
+    assert {s["wlasciciel"] for s in data.sirens} == {"OSP"}
     assert [s["gsm"] for s in data.sirens] == [False, True, False, True]
     assert {(p["place"], p["action"]) for p in data.proposals} == {("punkt w luce, brak budynku", "nowa_syrena")}
     assert sorted(p["nr_ref"] for p in data.proposals) == ["K0", "K1", "K2"]
@@ -113,10 +114,10 @@ def test_prepare_builds_one_dataset(layers, tmp_path, monkeypatch):
     assert levels.count("powiat") == 2 and levels.count("gmina") == 3
 
     with TestClient(create_app(tmp_path / "out", tmp_path / "state")) as client:
-        config = client.get("/api/config").json()
+        config = client.get("/api/areas/0206-0261/config").json()
         assert config["obszar"] == "KM PSP Miasto"
         assert [p["teryt"] for p in config["powiaty"]] == CODES
-        rows = client.post("/api/scenario", json={}).json()["population"]
+        rows = client.post("/api/areas/0206-0261/scenario", json={}).json()["population"]
         assert [row["teryt"] for row in rows] == ["0206-0261", "0206012", "0206022", "0261011"]
 
 

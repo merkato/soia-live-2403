@@ -69,8 +69,6 @@ SITE_NAMES = {
     "city_hall": "ratusz", "government": "urząd", "sports_centre": "obiekt sportowy",
     "transportation": "transport",
 }
-# Nazwy rodzaju syreny takie jak w panelu; brak wpisu oznacza nazwę z ewidencji.
-SIREN_KINDS: dict[str, str] = {}
 
 
 def _fonts() -> tuple[str, str]:
@@ -468,6 +466,8 @@ class _Report:
         self.v10_base = self._v10(self.base)
         self.v10_now = self._v10(self.now)
         self.meta = engine.data.meta
+        # Własne nazwy rodzajów syren z danych obszaru; bez nich zostają nazwy z ewidencji.
+        self.kinds: dict[str, str] = self.meta.get("siren_kinds") or {}
         self.area = self.meta.get("obszar") or f"powiat {self.meta['nazwa']}"
         try:
             self.when = datetime.now(ZoneInfo("Europe/Warsaw"))
@@ -743,7 +743,7 @@ class _Report:
                   for s in self.now.active]
         sirens = [{**s, "_gmina": gmina} for s in sirens if (gmina := self._gmina(s))]
         kinds = sorted({s.get("rodzaj_syreny") or "" for s in sirens})
-        names = [escape(SIREN_KINDS.get(kind, kind) or "brak danych") for kind in kinds]
+        names = [escape(self.kinds.get(kind, kind) or "brak danych") for kind in kinds]
         powers = sorted({s["moc_w"] for s in sirens})
 
         def row(label: str, items: list[dict]) -> list[str]:
@@ -993,7 +993,7 @@ class _Report:
             kind = now.get("rodzaj_syreny") or ""
             rows.append([
                 escape(now["gmina"] + ("" if now["gmina"] in gminy else " (do sprawdzenia)")), escape(ref),
-                escape(SIREN_KINDS.get(kind, kind)), *([escape(siren.get("wlasciciel") or "–")] if owners else []),
+                escape(self.kinds.get(kind, kind)), *([escape(siren.get("wlasciciel") or "–")] if owners else []),
                 names.get(operations.get(ref), "z ewidencji"), _number(now["moc_w"]),
                 _number(now["wysokosc_nad_terenem_m"], 1).removesuffix(",0"),
                 _number(only[ref]) if ref in only else "–",

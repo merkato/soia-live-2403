@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>SOIA live: logowanie</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login">
+<form id="form">
+  <h1 id="heading">Zasięg syren: logowanie</h1>
+  <label id="login-field">Login <input id="login" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+  <label>Hasło <input id="password" type="password" autocomplete="current-password" maxlength="200" required></label>
+  <label id="repeat-field" hidden>Powtórz hasło <input id="repeat" type="password" autocomplete="new-password" maxlength="200"></label>
+  <p id="error" role="alert"></p>
+  <button id="submit" class="primary">Zaloguj</button>
+  <p id="help" class="muted">Nie pamiętasz hasła? Poproś administratora o nowy link.</p>
+</form>
+<script src="/static/login.js"></script>
+</body>
+</html>
