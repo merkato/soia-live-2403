@@ -13,6 +13,7 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
 1. Teren w `data/live/2403` pochodzi z NMT GUGiK (podmiana 2026-12-29, powiat pokryty
    w 100%); poza Polską został Copernicus 30 m. Usługa WCS bywa niedostępna, a przy kaflach
    10 km po cichu zwraca zera w części obszaru, dlatego kafel ma 4 km.
+   Wariant z uzupełnianiem braków z warstwy EVRF2007 jest w historii (`1216d0c`), nieużywany.
 2. Las i zabudowa w powiecie pochodzą z BDOT10k (`soia live cover`, podmiana 2026-12-29);
    w 10-kilometrowym buforze zostały WorldCover i OSM. Pokrycie wzrosło przez to z 77,0%
    do 83,3%. Liczba kondygnacji z BDOT10k nie jest używana, dachy mają stałe 8 m.
@@ -21,8 +22,8 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
    cieszyńskim. Do wyjaśnienia z właścicielem danych; nie usuwać samodzielnie.
 5. `soia live models` dodaje V10 z BDOT10k, metodę V13 i dobór miejsc dla wszystkich
    mieszkańców (`national.py`, `placement.py`). Po `prepare` uruchom `terrain`, `cover`, `models`.
-6. Następny etap: wspólny obszar KM PSP Jelenia Góra, powiaty 0261 i 0206. Kilka powiatów
-   w jednym zestawie już działa (`prepare --teryt 0261 0206 --name ...`, katalog
-   `data/live/0206-0261`), a paczki BDOT10k obu powiatów nie powtarzają obiektów. Pełny
-   `prepare` dla tego obszaru nie był jeszcze uruchomiony. Dalej: osobne repozytorium, potem dane.
+6. Obszar KM PSP Jelenia Góra (0261 i 0206) ma od 2026-12-29 osobne repozytorium
+   `merkato/soia-live-jelenia-gora`, z danymi i portem 8001. Kod w `src/soia/live` jest wspólny,
+   różnią się tylko domyślne ścieżki, więc poprawki przenoś do obu repozytoriów.
+   Kilka powiatów w jednym zestawie: `prepare --teryt 0261 0206 --name ...`.
 7. Wdrożenie na OVH: `deploy/compose.yml` (Caddy, HTTPS, hasło).
