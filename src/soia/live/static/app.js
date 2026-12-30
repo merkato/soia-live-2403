@@ -12,6 +12,8 @@ const LEGENDS = {
   v10: [["#8fb8ee", "65–70 dB(A)"], ["#3987e5", "70–75 dB(A)"], ["#184f95", "75 dB(A) i więcej"], ["#c9a5ab", "poniżej 65 dB(A)"]],
 };
 LEGENDS.v10bdot = LEGENDS.v10;
+LEGENDS.voice = LEGENDS.v10;
+LEGENDS.audible = [["#3987e5", "słychać: tło + 15 dB lub więcej"], ["#fab219", "≥ 65 dB(A), ale za cicho wobec tła"], ["#c9a5ab", "poza zasięgiem"]];
 const SITE_NAMES = { school: "szkoła", kindergarten: "przedszkole", office: "biuro lub urząd", public: "budynek publiczny", civic: "budynek publiczny", fire_station: "remiza", city_hall: "ratusz", government: "urząd", sports_centre: "obiekt sportowy", transportation: "transport" };
 const PLACE_HELP = {
   published: "Kandydaci z wydania krajowego 2026.05: tylko strefy powodziowe, zasięg według V10.",
@@ -43,6 +45,7 @@ async function api(path, options = {}) {
 const post = (path, body, extra = {}) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...extra });
 const operations = () => [...ops.values()];
+let background = null;          // własne poziomy hałasu tła; null = domyślne
 const edits = new Map();        // zmienione parametry wyłączonych syren, do przywrócenia
 
 function setActive(ref, on) {
@@ -75,7 +78,7 @@ async function refresh() {
   drawProposals();
   drawSirenList();
   try {
-    const next = await (await post(`${base}/scenario`, { operations: operations() }, { signal: mine.signal })).json();
+    const next = await (await post(`${base}/scenario`, { operations: operations(), background }, { signal: mine.signal })).json();
     if (mine !== controller) return;
     summary = next;
     drawOverlay();
@@ -88,7 +91,7 @@ async function refresh() {
 }
 
 function drawOverlay() {
-  const url = `${base}/render/${summary.key}/${layer}.png`;
+  const url = `${base}/render/${summary.key}/${layer}.png${layer === "audible" && background ? `?tlo=${background.join(",")}` : ""}`;
   const next = L.imageOverlay(url, config.bounds, { className: "coverage" });
   const previous = overlay;
   overlay = next.addTo(map);
@@ -98,7 +101,7 @@ function drawOverlay() {
 }
 
 function drawStats() {
-  const field = `ge${$("threshold").value}`;
+  const chosen = $("threshold").value, field = /^\d+$/.test(chosen) ? `ge${chosen}` : chosen;
   const [now, base] = [summary.population, summary.baseline];
   const share = (row) => (row.total ? (100 * row[field]) / row.total : 0);
   const change = now[0][field] - base[0][field];
@@ -106,7 +109,14 @@ function drawStats() {
   $("delta").textContent = change ? `${signed(change)} os.` : "";
   $("delta").className = `delta ${change > 0 ? "up" : "down"}`;
   $("people").textContent = `${nf.format(now[0][field])} z ${nf.format(now[0].total)} mieszkańców, poza zasięgiem ${nf.format(now[0].total - now[0][field])}`;
-  $("v10").textContent = `Model krajowy V10 dla tych samych danych o ludności: ${pf.format(share(config.v10_population[0]))}%${summary.v10_bdot ? `, V10 z BDOT10k dla tego scenariusza: ${pf.format(share(summary.v10_bdot))}%` : ""}`;
+  // Dla hałasu tła i głosu model krajowy nie ma odpowiednika.
+  $("v10").hidden = !field.startsWith("ge");
+  if (!$("v10").hidden) $("v10").textContent = `Model krajowy V10 dla tych samych danych o ludności: ${pf.format(share(config.v10_population[0]))}%${summary.v10_bdot ? `, V10 z BDOT10k dla tego scenariusza: ${pf.format(share(summary.v10_bdot))}%` : ""}`;
+  const criteria = [["audible", "Słychać ponad hałasem tła"], ["voice65", "Głos z syren cyfrowych, ≥ 65 dB(A)"], ["voice_audible", "Głos ponad hałasem tła"]];
+  $("criteria").innerHTML = criteria.filter(([name]) => name in now[0]).map(([name, text]) => {
+    const d = now[0][name] - base[0][name];
+    return `<tr><td>${text}</td><td>${pf.format(now[0].total ? (100 * now[0][name]) / now[0].total : 0)}%</td><td class="${d > 0 ? "up" : "down"}">${d ? signed(d) : ""}</td></tr>`;
+  }).join("");
   const line = (row, d, tag = "td") => `<tr><${tag}>${esc(row.nazwa)}</${tag}><td>${pf.format(share(row))}%</td><td class="${d > 0 ? "up" : d < 0 ? "down" : ""}">${d ? signed(d) : "0"}</td></tr>`;
   const rows = now.slice(1).map((row, i) => ({ row, d: row[field] - base[i + 1][field] }));
   const sum = (list, value) => list.reduce((total, item) => total + value(item), 0);
@@ -145,7 +155,7 @@ function drawMarkers() {
     let marker = markers.get(ref);
     if (!marker) {
       marker = L.marker([item.lat, item.lon], { draggable: state === "added", title: ref, keyboard: true });
-      marker.bindPopup(() => popup(ref), { autoPanPaddingTopLeft: [10, 70] });
+      marker.bindPopup(() => popup(ref), { autoPanPaddingTopLeft: [10, 100] });
       marker.on("dragend", () => {
         const { lat, lng } = marker.getLatLng();
         ops.set(ref, { ...ops.get(ref), lat: +lat.toFixed(6), lon: +lng.toFixed(6) });
@@ -414,16 +424,21 @@ async function mapClick({ latlng }) {
     return;
   }
   try {
-    const found = await (await post(`${base}/point`, { ...place, operations: operations() })).json();
+    const found = await (await post(`${base}/point`, { ...place, operations: operations(), background })).json();
+    const loudest = found.sirens[0]?.db, need = found.noise?.required;
+    const verdict = !found.noise ? "" : `<p>Tło: ${esc(found.noise.name.toLocaleLowerCase("pl"))}, przyjęte ${pf.format(found.noise.db)} dB(A). ${loudest >= need ? "Sygnał <b>słychać</b>" : "Sygnał jest <b>za cichy</b>"}: potrzeba co najmniej ${pf.format(need)} dB(A).</p>`;
+    const voice = `<p>Komunikat głosowy: ${found.voice_db == null ? "żadna syrena cyfrowa nie przekracza tu 52 dB(A)" : `${pf.format(found.voice_db)} dB(A) z najgłośniejszej syreny cyfrowej`}.</p>`;
     const rows = found.sirens.map((s) => `<tr><td>${esc(s.nr_ref)}</td><td>${pf.format(s.db)} dB</td><td>${pf.format(s.distance_m / 1000)} km</td></tr>`).join("");
-    L.popup({ minWidth: 250 }).setLatLng(latlng).setContent(`<div class="popup"><h3>${esc(found.gmina.nazwa)}, ${nf.format(found.elevation_m)} m n.p.m.</h3>
+    L.popup({ minWidth: 250, autoPanPaddingTopLeft: [10, 100] }).setLatLng(latlng).setContent(`<div class="popup"><h3>${esc(found.gmina.nazwa)}, ${nf.format(found.elevation_m)} m n.p.m.</h3>
       ${rows ? `<table>${rows}</table>` : "<p>Żadna syrena nie przekracza tu 52 dB(A).</p>"}
+      ${verdict}${voice}
       <p class="muted">Model V10: ${found.v10_class ? `≥ ${found.v10_class} dB(A)` : "poza zasięgiem"}</p></div>`).openOn(map);
   } catch (error) { toast(error.message); }
 }
 
 // -- pliki i linki ---------------------------------------------------------------
-function loadOperations(list) {
+function loadOperations(list, levels = null) {
+  setBackground(levels);
   ops.clear();
   edits.clear();
   // Po aktualizacji danych syrena z zapisu może zniknąć z ewidencji, a dodana już w niej być.
@@ -437,13 +452,42 @@ function loadOperations(list) {
   return !skipped.length;
 }
 
+// -- hałas tła ----------------------------------------------------------------------
+function setBackground(levels) {
+  const kinds = config.noise?.classes ?? [];
+  const valid = Array.isArray(levels) && levels.length === kinds.length && kinds.length > 0;
+  background = valid && levels.some((db, i) => db !== kinds[i].db) ? levels : null;
+  $("noise-levels").querySelectorAll("input").forEach((input, i) => { input.value = (background ?? kinds.map((k) => k.db))[i]; });
+  $("noise-reset").hidden = !background;
+}
+
+function buildNoise() {
+  const noise = config.noise;
+  $("noise").hidden = document.querySelector('[data-layer="audible"]').hidden = !noise;
+  for (const option of document.querySelectorAll("[data-noise]")) option.hidden = option.disabled = !noise;
+  if (!noise) return;
+  $("noise-levels").innerHTML = noise.classes.map((k) => `<label>${esc(k.name)} <span><input type="number" min="${noise.min}" max="${noise.max}" step="1" value="${k.db}"> dB</span></label>`).join("");
+  const inputs = [...$("noise-levels").querySelectorAll("input")];
+  for (const input of inputs) input.onchange = () => {
+    if (!input.value || !input.checkValidity()) {
+      toast(`Hałas tła podaj w całych dB, od ${noise.min} do ${noise.max}`);
+      return setBackground(background);
+    }
+    setBackground(inputs.map((item) => +item.value));
+    refresh();
+  };
+  $("noise-reset").onclick = () => { setBackground(null); refresh(); };
+}
+
 // -- zapisane analizy --------------------------------------------------------------
 // Zapis jest w bazie na serwerze, a szkic bieżącej pracy w przeglądarce.
 let analysis = null;            // otwarta analiza: { id, name, saved: operacje z chwili zapisu }
 let analyses = [];
 const OLD_DRAFT = "soia-draft";    // zapis sprzed podziału na obszary
 const draftKey = () => `${OLD_DRAFT}:${area}:${session.user?.login ?? ""}`;
-const dirty = () => JSON.stringify(operations()) !== (analysis?.saved ?? "[]");
+// Bez własnego tła zapis wygląda jak dawniej, więc starsze szkice pozostają zgodne.
+const snapshot = (list, levels) => JSON.stringify(list) + (levels ? JSON.stringify(levels) : "");
+const dirty = () => snapshot(operations(), background) !== (analysis?.saved ?? "[]");
 const mayDiscard = () => !dirty() || confirm("Bieżące zmiany nie są zapisane i przepadną. Kontynuować?");
 const hashId = () => location.hash.match(/^#s=([\w-]+)$/)?.[1];
 
@@ -454,7 +498,7 @@ function setAnalysis(next) {
 
 function keepDraft() {
   if (!config) return;          // przed wczytaniem szkicu nie ma czego zachować
-  const text = JSON.stringify({ operations: operations(), analysis });
+  const text = JSON.stringify({ operations: operations(), background, analysis });
   // Karta ma własny szkic; wspólny przydaje się po zamknięciu przeglądarki.
   for (const storage of [sessionStorage, localStorage]) {
     try { storage.setItem(draftKey(), text); } catch { /* brak miejsca lub blokada */ }
@@ -480,7 +524,7 @@ function drawAnalysis() {
   $("save").disabled = !changed || analysis?.editable === false;
   if (analysis?.editable === false) $("analysis").textContent += ". Należy do innej osoby; swoje zmiany zapisz jako nową analizę.";
   $("save-as").hidden = !analysis;
-  $("new-analysis").hidden = !analysis && !ops.size;
+  $("new-analysis").hidden = !analysis && !ops.size && !background;
   const list = $("analyses");
   list.replaceChildren();
   for (const item of analyses) {
@@ -514,12 +558,12 @@ async function save(asNew) {
   const target = asNew ? null : analysis;
   const name = target ? target.name : prompt("Nazwa analizy", `Wariant ${analyses.length + 1}`)?.trim();
   if (!name) return;
-  const list = operations();
+  const list = operations(), levels = background;
   try {
-    const body = JSON.stringify({ name, operations: list });
+    const body = JSON.stringify({ name, operations: list, background: levels });
     const { id } = await (await api(target ? `${base}/scenarios/${target.id}` : `${base}/scenarios`,
       { method: target ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body })).json();
-    setAnalysis({ id, name, saved: JSON.stringify(list), editable: true });
+    setAnalysis({ id, name, saved: snapshot(list, levels), editable: true });
     toast(`Zapisano: ${name}`);
   } catch (error) {
     if (target && error.status === 404) {
@@ -568,7 +612,7 @@ async function makeReport() {
   button.textContent = "Przygotowuję raport, do minuty…";
   try {
     const name = analysis ? `${analysis.name}${dirty() ? " (z niezapisanymi zmianami)" : ""}` : "";
-    const pdf = await (await post(`${base}/report`, { operations: operations(), name, threshold: +$("threshold").value, moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).blob();
+    const pdf = await (await post(`${base}/report`, { operations: operations(), name, threshold: +$("threshold").value || 65, background, moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).blob();
     download(pdf, `raport_syren_${config.teryt}_${new Date().toLocaleDateString("sv")}.pdf`);
     toast("Raport jest w pobranych plikach.");
   } catch (error) { toast(error.message); }
@@ -584,7 +628,7 @@ async function importCsv(event) {
     const { operations: list } = await (await api(`${base}/import`, { method: "POST", headers: { "Content-Type": "text/csv" }, body: file })).json();
     if (!mayDiscard()) return;
     setAnalysis(null);
-    if (loadOperations(list)) toast(`Wczytano zmiany: ${list.length}`);
+    if (loadOperations(list, background)) toast(`Wczytano zmiany: ${list.length}`);
   } catch (error) { toast(error.message); }
 }
 
@@ -595,8 +639,8 @@ async function openSaved(id) {
   }
   try {
     const saved = await (await api(`${base}/scenarios/${id}`)).json();
-    setAnalysis({ id, name: saved.name, saved: JSON.stringify(saved.operations), editable: saved.editable });
-    if (loadOperations(saved.operations)) toast(`Otwarto: ${saved.name}`);
+    setAnalysis({ id, name: saved.name, saved: snapshot(saved.operations, saved.background), editable: saved.editable });
+    if (loadOperations(saved.operations, saved.background)) toast(`Otwarto: ${saved.name}`);
   } catch (error) {
     if (error.status === 404 && analysis?.id === id) analysis = null;
     setAnalysis(analysis);
@@ -669,6 +713,7 @@ async function start() {
   for (const siren of config.sirens) sirens.set(siren.nr_ref, siren);
 
   buildSirenList();
+  buildNoise();
   $("siren-filter").oninput = filterSirens;
 
   map = L.map("map", { zoomControl: true, preferCanvas: true });
@@ -708,7 +753,7 @@ async function start() {
   window.addEventListener("hashchange", () => { const id = hashId(); if (id && id !== analysis?.id) openSaved(id); });
   const draft = readDraft(), linked = hashId();
   analysis = draft.analysis;
-  loadOperations(draft.operations);
+  loadOperations(draft.operations, draft.background);
   const id = linked ?? analysis?.id;
   // Niezapisane poprawki otwartej analizy mają pierwszeństwo przed wersją z serwera.
   if (id && !(id === analysis?.id && dirty())) await openSaved(id);

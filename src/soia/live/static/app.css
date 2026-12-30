@@ -51,6 +51,10 @@ button:disabled{opacity:.5;cursor:default}
 .login input{display:block;width:100%;margin:4px 0 12px;padding:8px 9px;border:1px solid #b9c1cb;border-radius:5px}
 .login h1{margin-bottom:12px}
 #error{color:var(--bad);min-height:1.45em}
+#criteria{margin:10px 0 6px}
+#noise summary{cursor:pointer}
+#noise label{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px}
+#noise label span{flex:none}
 #siren-filter{width:100%;margin:8px 0;padding:6px 8px;border:1px solid #b9c1cb;border-radius:5px}
 #siren-list details{border-top:1px solid var(--line)}
 #siren-list summary{display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer}
@@ -74,7 +78,7 @@ main{position:relative;min-width:0}
 #map{position:absolute;inset:0}
 #map.adding{cursor:crosshair}
 #map.adding .leaflet-interactive{cursor:crosshair}
-#layers{position:absolute;z-index:900;top:12px;right:12px;display:flex;flex-wrap:wrap;background:#fff;border:1px solid #b9c1cb;border-radius:6px;overflow:hidden}
+#layers{position:absolute;z-index:900;top:12px;right:12px;max-width:calc(100% - 68px);display:flex;flex-wrap:wrap;background:#fff;border:1px solid #b9c1cb;border-radius:6px;overflow:hidden}
 #layers button{border:0;border-radius:0}
 #layers button[aria-pressed=true]{background:var(--accent);color:#fff}
 #legend{position:absolute;z-index:900;bottom:26px;right:12px;padding:8px 11px;background:#fff;border:1px solid #b9c1cb;border-radius:6px;font-size:13px}
@@ -97,7 +101,7 @@ main{position:relative;min-width:0}
   body{grid-template-columns:1fr;grid-template-rows:52vh auto;height:auto}
   main{grid-row:1;position:sticky;top:0;z-index:2}
   aside{grid-row:2;border:0;overflow:visible}
-  #layers{left:52px;right:8px;top:8px}#layers button{padding:6px 8px;font-size:13px}
+  #layers{left:52px;right:8px;top:8px;max-width:none}#layers button{padding:6px 8px;font-size:13px}
   #legend{bottom:20px;right:8px;font-size:12px}
 }
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}

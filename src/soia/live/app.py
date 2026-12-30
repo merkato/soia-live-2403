@@ -30,7 +30,9 @@ from soia.inventory import InventoryUpdateError, read_updates
 
 from .accounts import AccountError, Accounts, TooManyAttempts, User
 from .areas import CODE, Areas, area_label
-from .engine import Engine
+from .engine import NEW_KIND, Engine
+from .noise import CLASSES as NOISE_CLASSES
+from .noise import MAX_DB, MIN_DB
 from .report import build_report
 
 STATIC = Path(__file__).with_name("static")
@@ -71,8 +73,15 @@ class Operation(BaseModel):
     reason: str = Field("", max_length=300)
 
 
+NoiseLevel = Annotated[float, Field(ge=MIN_DB, le=MAX_DB)]
+
+
 class Scenario(BaseModel):
     operations: list[Operation] = Field(default_factory=list, max_length=500)
+    # Własne poziomy hałasu tła w dB(A), po jednym na rodzaj terenu; None = domyślne.
+    background: list[NoiseLevel] | None = Field(
+        None, min_length=len(NOISE_CLASSES), max_length=len(NOISE_CLASSES)
+    )
 
     def rows(self) -> list[dict]:
         return [op.model_dump() for op in self.operations]
@@ -122,10 +131,10 @@ class ScenarioStore:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS scenarios "
                 "(id TEXT PRIMARY KEY, name TEXT, created TEXT, operations TEXT, "
-                "area TEXT, author TEXT)"
+                "area TEXT, author TEXT, background TEXT)"
             )
             known = {row[1] for row in db.execute("PRAGMA table_info(scenarios)")}
-            for column in ("area", "author"):
+            for column in ("area", "author", "background"):
                 if column not in known:
                     db.execute(f"ALTER TABLE scenarios ADD COLUMN {column} TEXT")
 
@@ -141,18 +150,21 @@ class ScenarioStore:
         identifier = secrets.token_urlsafe(9)
         with closing(self._connect()) as db, db:
             db.execute(
-                "INSERT INTO scenarios(id,name,created,operations,area,author) VALUES (?,?,?,?,?,?)",
+                "INSERT INTO scenarios(id,name,created,operations,area,author,background) "
+                "VALUES (?,?,?,?,?,?,?)",
                 (identifier, scenario.name, datetime.now(UTC).isoformat(timespec="seconds"),
-                 json.dumps(scenario.rows(), ensure_ascii=False), area, author),
+                 json.dumps(scenario.rows(), ensure_ascii=False), area, author,
+                 json.dumps(scenario.background)),
             )
         return identifier
 
     def replace(self, area: str, identifier: str, scenario: SavedScenario) -> bool:
         with closing(self._connect()) as db, db:
             return db.execute(
-                "UPDATE scenarios SET name=?, created=?, operations=? WHERE id=? AND area=?",
+                "UPDATE scenarios SET name=?, created=?, operations=?, background=? WHERE id=? AND area=?",
                 (scenario.name, datetime.now(UTC).isoformat(timespec="seconds"),
-                 json.dumps(scenario.rows(), ensure_ascii=False), identifier, area),
+                 json.dumps(scenario.rows(), ensure_ascii=False),
+                 json.dumps(scenario.background), identifier, area),
             ).rowcount > 0
 
     def delete(self, area: str, identifier: str) -> bool:
@@ -177,13 +189,15 @@ class ScenarioStore:
     def load(self, area: str, identifier: str) -> dict | None:
         with closing(self._connect()) as db:
             row = db.execute(
-                "SELECT id,name,created,operations,author FROM scenarios WHERE id=? AND area=?",
+                "SELECT id,name,created,operations,author,background FROM scenarios "
+                "WHERE id=? AND area=?",
                 (identifier, area),
             ).fetchone()
         if row is None:
             return None
         return {"id": row[0], "name": row[1], "created": row[2],
-                "operations": json.loads(row[3]), "author": row[4] or ""}
+                "operations": json.loads(row[3]), "author": row[4] or "",
+                "background": json.loads(row[5] or "null")}
 
 
 def current_user(request: Request) -> User | None:
@@ -351,27 +365,35 @@ def create_app(
             "proposals": engine.data.proposals,
             "params": engine.params.as_dict(),
             "v10_population": engine.v10_population,
+            "noise": None if engine.data.noise is None else {
+                "min": MIN_DB, "max": MAX_DB,
+                "classes": [{"name": name, "db": level} for name, level in NOISE_CLASSES],
+            },
             "placement": engine.data.v10_loss is not None and engine.data.risk is not None,
         }
 
     @api.post("/scenario")
     def scenario(engine: AreaEngine, body: Scenario) -> dict:
-        return engine.evaluate(body.rows()).summary
+        return engine.summary(engine.evaluate(body.rows()), body.background)
 
     @api.get("/render/{key}/{layer}.png")
-    def render(engine: AreaEngine, key: str, layer: str) -> Response:
+    def render(engine: AreaEngine, key: str, layer: str, tlo: str = "") -> Response:
         result = engine.result(key)
         if result is None:
             raise HTTPException(404, "Scenariusz nie jest już w pamięci; przelicz go ponownie")
         try:
-            image = engine.render(result, layer)
+            background = Scenario(background=tlo.split(",") if tlo else None).background
+        except ValueError as error:
+            raise HTTPException(422, "Niepoprawne poziomy hałasu tła") from error
+        try:
+            image = engine.render(result, layer, background)
         except KeyError as error:
             raise HTTPException(404, "Nieznana warstwa") from error
         return Response(image, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
     @api.post("/point")
     def point(engine: AreaEngine, body: PointQuery) -> dict:
-        return engine.point(body.lon, body.lat, body.rows())
+        return engine.point(body.lon, body.lat, body.rows(), body.background)
 
     @api.post("/placement")
     def place(engine: AreaEngine, body: PlacementQuery) -> dict:
@@ -384,6 +406,7 @@ def create_app(
             pdf = build_report(
                 engine, body.rows(), name=body.name, threshold=body.threshold,
                 power=body.moc_w, count=body.count, masts=body.masts,
+                background=body.background,
             )
         return Response(pdf, media_type="application/pdf")
 
@@ -397,7 +420,7 @@ def create_app(
                     row[name] = None
             if row["operation"] == "add":
                 row["teryt_gmi"] = engine.gmina_at(row["lon"], row["lat"])["teryt"]
-                row["rodzaj_syreny"] = row["rodzaj_syreny"] or "cyfrowa"
+                row["rodzaj_syreny"] = row["rodzaj_syreny"] or NEW_KIND
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "zmiany.csv"
             write_csv(path, rows, CSV_FIELDS)
@@ -426,7 +449,7 @@ def create_app(
         except ValueError as error:
             raise InventoryUpdateError(f"Niepoprawny CSV: {error}") from error
         engine.apply(parsed.rows())
-        return parsed.model_dump()
+        return {"operations": parsed.rows()}
 
     def saved(area: str, identifier: str) -> dict:
         found = app.state.store.load(area, identifier)
@@ -474,7 +497,7 @@ def create_app(
     @api.get("/scenarios/{identifier}")
     def load(area: str, user: CurrentUser, identifier: str) -> dict:
         found = saved(area, identifier)
-        return {key: found[key] for key in ("id", "name", "created", "operations")} | {
+        return {key: found[key] for key in ("id", "name", "created", "operations", "background")} | {
             "editable": may_change(user, found["author"])
         }
 

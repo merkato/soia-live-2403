@@ -13,7 +13,7 @@ połączone kreską, np. `/0206-0261/`.
 ## Paczka
 
 Przygotuj zestaw danych tak jak w [instrukcji modelu](model-interaktywny-powiatu.md)
-(`prepare`, `terrain`, `cover`, `models`), a potem zbuduj obraz:
+(`prepare`, `terrain`, `cover`, `models`, `noise`), a potem zbuduj obraz:
 
 ```bash
 docker compose -f deploy/wiele.yml build

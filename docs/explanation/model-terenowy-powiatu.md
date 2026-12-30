@@ -109,6 +109,41 @@ z BDOT10k (remizy, urzędy, szkoły, domy kultury i podobne, jedno na 100 m) ora
 gdzie co najmniej 30 osób poza zasięgiem mieszka dalej niż 1 km od takiego budynku.
 Dobór nie zna własności, zasilania, stanu dachu ani uciążliwości hałasu dla sąsiadów.
 
+## Hałas tła i komunikaty głosowe
+
+Progi 65, 70 i 75 dB(A) nie zależą od miejsca. Wytyczne CNBOP-PIB z 2026 r., za PN-EN ISO 7731,
+wymagają, by sygnał był głośniejszy od średniego hałasu tła o co najmniej 15 dB(A). Model
+sprawdza to w każdej komórce 25 m, z tłem zależnym od rodzaju terenu w BDOT10k (`noise.py`):
+
+| Teren | Przyjęte tło | Potrzebny sygnał |
+|---|---:|---:|
+| pola, łąki, lasy i wody | 45 dB(A) | 60 dB(A) |
+| zabudowa jednorodzinna i rozproszona | 50 dB(A) | 65 dB(A) |
+| zabudowa wielorodzinna i usługi | 55 dB(A) | 70 dB(A) |
+| przemysł, składy i tereny techniczne | 60 dB(A) | 75 dB(A) |
+| do 50 m od drogi zbiorczej | 60 dB(A) | 75 dB(A) |
+| do 100 m od drogi głównej lub szybszej | 65 dB(A) | 80 dB(A) |
+
+**Te poziomy i odległości są założeniem tego projektu, a nie pomiarem ani wymaganiem CNBOP.**
+Użytkownik może je zmienić. Punkty odniesienia:
+
+- [Dz.U. 2014 poz. 112](https://eli.gov.pl/api/acts/DU/2014/112/text.html): dopuszczalny hałas w dzień
+  to 50 dB (zabudowa jednorodzinna) i 55 dB (wielorodzinna) od źródeł innych niż drogi oraz
+  61 i 65 dB od dróg. To limity, a nie zmierzone poziomy;
+- [EPA 550/9-74-004](https://www.nonoise.org/library/levels74/levels74.htm), dane z USA z 1974 r.: poza
+  miastem 35–50 dB, spokojne przedmieścia około 50 dB, zwykłe około 55 dB (wskaźnik dobowy Ldn).
+
+Drogi mają pierwszeństwo przed zabudową, a główne przed zbiorczymi. Kolej, lotniska, wiatr i pora
+dnia nie są uwzględnione; w nocy tło jest zwykle niższe.
+
+**Komunikat głosowy** nadają tylko syreny cyfrowe, więc jego zasięg liczy się z samych syren, które
+w ewidencji mają rodzaj „cyfrowa”. Przyjęto dla głosu ten sam poziom przy 30 m co dla sygnału
+alarmowego, a mowa bywa cichsza, więc wynik jest raczej górną granicą. Słyszalny głos nie musi
+być zrozumiały: o tym decyduje wskaźnik STI (według CNBOP średnio co najmniej 0,50), którego
+ten model nie liczy.
+
+Oba kryteria dotyczą osób na zewnątrz budynków.
+
 ## Ograniczenia
 
 - brak wiatru, inwersji, odbić i charakterystyki kierunkowej syren;

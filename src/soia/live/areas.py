@@ -24,6 +24,7 @@ from typing import Any
 
 from .dataset import Dataset, load_dataset, powiat_codes
 from .engine import Engine
+from .noise import CLASSES as NOISE_CLASSES
 
 CODE = re.compile(r"\d{4}(-\d{4})*")
 VERSION = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
@@ -63,10 +64,15 @@ def _check_dataset(root: Path) -> Dataset:
     except Exception as error:
         raise PackageError(f"Nie można wczytać danych: {error}") from error
     surface = {"terrain", "forest", "built"}
-    for name in ("terrain", "forest", "built", "gmina", "population", "v10_class", "v10_loss", "risk"):
+    for name in ("terrain", "forest", "built", "gmina", "population", "v10_class", "v10_loss", "risk",
+                 "noise"):
         array, grid = getattr(data, name), data.surface_grid if name in surface else data.grid
         if array is not None and array.shape != grid.shape:
             raise PackageError(f"Rozmiar rastra {name} nie zgadza się z siatką")
+    if data.noise is not None:
+        kinds = data.noise[data.mask]
+        if kinds.size and not 1 <= kinds.min() <= kinds.max() <= len(NOISE_CLASSES):
+            raise PackageError("Raster hałasu tła ma nieznany rodzaj terenu")
     return data
 
 

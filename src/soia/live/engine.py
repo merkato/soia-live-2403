@@ -7,6 +7,7 @@ import io
 import json
 import threading
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,7 +18,7 @@ from pyproj import Transformer
 
 from soia.inventory import InventoryUpdateError
 
-from . import national, placement
+from . import national, noise, placement
 from .acoustics import (
     AcousticParams,
     Footprint,
@@ -35,6 +36,7 @@ THRESHOLDS = (65, 70, 75)
 FOOTPRINT_CACHE = 2000
 SCENARIO_CACHE = 24
 REACH_CACHE = 3000
+NEW_KIND = "cyfrowa"  # rodzaj dodanej syreny, gdy go nie podano
 NEW_HEIGHT_M = 12.0  # wysokość montażu proponowanych syren, źródła jej nie podają
 EDITABLE = ("lat", "lon", "moc_w", "wysokosc_nad_terenem_m", "rodzaj_syreny")
 
@@ -60,10 +62,15 @@ def _exclusive(count, levels, population, row0, col0, threshold):
     return total
 
 
+def is_digital(siren: dict[str, Any]) -> bool:
+    return "cyfr" in (siren.get("rodzaj_syreny") or "").lower()
+
+
 @dataclass
 class Result:
     key: str
     best: np.ndarray
+    voice: np.ndarray  # najgłośniejsza syrena cyfrowa, bo tylko taka nada komunikat głosowy
     count: np.ndarray
     summary: dict[str, Any]
     active: list[dict[str, Any]]
@@ -143,7 +150,7 @@ class Engine:
                     raise InventoryUpdateError(f"{ref}: brak pól {', '.join(missing)}")
                 if self.gmina_at(op["lon"], op["lat"]) is None:
                     raise InventoryUpdateError(f"{ref}: lokalizacja poza obszarem modelu")
-                active[ref] = op
+                active[ref] = {**op, "rodzaj_syreny": op.get("rodzaj_syreny") or NEW_KIND}
             elif ref not in self.by_ref:
                 raise InventoryUpdateError(f"{ref}: rekord nie istnieje")
             elif op["operation"] == "disable":
@@ -160,8 +167,12 @@ class Engine:
 
     @staticmethod
     def scenario_key(operations: list[dict[str, Any]]) -> str:
-        fields = ("operation", "nr_ref", *EDITABLE[:4])
-        normal = sorted([str(op.get(f)) for f in fields] for op in operations)
+        fields = ("operation", "nr_ref", *EDITABLE)
+        rows = [
+            {**op, "rodzaj_syreny": op.get("rodzaj_syreny") or NEW_KIND}
+            if op["operation"] == "add" else op for op in operations
+        ]
+        normal = sorted([str(op.get(f)) for f in fields] for op in rows)
         return hashlib.sha256(json.dumps(normal).encode()).hexdigest()[:20]
 
     def evaluate(self, operations: list[dict[str, Any]]) -> Result:
@@ -172,17 +183,25 @@ class Engine:
         active = self.apply(operations)
         threshold = self.codes[THRESHOLDS[0]]
         best = np.zeros(self.data.grid.shape, dtype=np.uint8)
+        voice = np.zeros(self.data.grid.shape, dtype=np.uint8)
         count = np.zeros(self.data.grid.shape, dtype=np.uint16)
         footprints = [(siren["nr_ref"], self.footprint(siren)) for siren in active]
-        for _, fp in footprints:
+        for siren, (_, fp) in zip(active, footprints, strict=True):
             _merge(best, count, fp.levels, fp.row0, fp.col0, threshold)
+            if is_digital(siren):
+                rows, cols = fp.levels.shape
+                window = voice[fp.row0 : fp.row0 + rows, fp.col0 : fp.col0 + cols]
+                np.maximum(window, fp.levels, out=window)
         only = {
             ref: round(_exclusive(
                 count, fp.levels, self.data.population, fp.row0, fp.col0, threshold
             ))
             for ref, fp in footprints
         }
-        population = self._population_by_class({t: best >= self.codes[t] for t in THRESHOLDS})
+        population = self._population_rows({
+            **{f"ge{t}": best >= self.codes[t] for t in THRESHOLDS},
+            **{f"voice{t}": voice >= self.codes[t] for t in THRESHOLDS},
+        })
         base = getattr(self, "baseline", None)
         v10_bdot = None
         if self.data.v10_loss is not None:
@@ -196,7 +215,7 @@ class Engine:
             "baseline": base.summary["population"] if base else population,
             "only_covered_by": only,
         }
-        result = Result(key, best, count, summary, active)
+        result = Result(key, best, voice, count, summary, active)
         with self._cache_lock:
             self._results[key] = result
             while len(self._results) > SCENARIO_CACHE:
@@ -213,7 +232,36 @@ class Engine:
                 return self._results[key]
         return None
 
+    # -- hałas tła ---------------------------------------------------------------------
+
+    def required(self, background: Sequence[float] | None = None) -> np.ndarray:
+        """Najniższy poziom o 15 dB wyższy od tła, w kodach zasięgu."""
+        if self.data.noise is None:
+            raise KeyError("noise")
+        return noise.required_codes(self.data.noise, background or noise.DEFAULTS)
+
+    def summary(self, result: Result, background: Sequence[float] | None = None) -> dict[str, Any]:
+        """Podsumowanie scenariusza z ludnością, która słyszy syrenę ponad hałasem tła."""
+        if self.data.noise is None:
+            return result.summary
+        required = self.required(background)
+
+        def rows(item: Result) -> list[dict[str, Any]]:
+            heard = self._population_rows({
+                "audible": item.best >= required, "voice_audible": item.voice >= required,
+            })
+            return [{**a, **b} for a, b in zip(item.summary["population"], heard, strict=True)]
+        population = rows(result)
+        return {
+            **result.summary, "population": population,
+            "baseline": population if result is self.baseline else rows(self.baseline),
+        }
+
     def _population_by_class(self, covered: dict[int, np.ndarray]) -> list[dict[str, Any]]:
+        return self._population_rows({f"ge{t}": mask for t, mask in covered.items()})
+
+    def _population_rows(self, covered: dict[str, np.ndarray]) -> list[dict[str, Any]]:
+        """Ludność w całym obszarze (pierwszy wiersz) i w gminach, dla każdej z podanych masek."""
         gminy = self.data.meta["gminy"]
         zones = self.data.gmina.ravel()
         pop = self.data.population.ravel()
@@ -223,7 +271,7 @@ class Engine:
             weights = pop if mask is None else pop * mask.ravel()
             return np.bincount(zones, weights=weights, minlength=size)[1:]
 
-        columns = {"total": zonal(None), **{f"ge{t}": zonal(m) for t, m in covered.items()}}
+        columns = {"total": zonal(None), **{name: zonal(m) for name, m in covered.items()}}
         rows = [
             {**gmina, **{name: round(float(values[i])) for name, values in columns.items()}}
             for i, gmina in enumerate(gminy)
@@ -346,7 +394,8 @@ class Engine:
 
     # -- zapytanie punktowe -----------------------------------------------------------
 
-    def point(self, lon: float, lat: float, operations: list[dict[str, Any]]) -> dict[str, Any]:
+    def point(self, lon: float, lat: float, operations: list[dict[str, Any]],
+              background: Sequence[float] | None = None) -> dict[str, Any]:
         x, y = self.project(lon, lat)
         cell = self.data.grid.index(x, y)
         if cell is None or not self.mask[cell]:
@@ -362,13 +411,24 @@ class Engine:
                     "nr_ref": siren["nr_ref"],
                     "db": float(decode_level(fp.levels[r, c])),
                     "distance_m": round(float(np.hypot(sx - x, sy - y))),
+                    "digital": is_digital(siren),
                 })
+        heard.sort(key=lambda item: -item["db"])
+        surroundings = None
+        if self.data.noise is not None:
+            kind = int(self.data.noise[cell]) - 1
+            level = (background or noise.DEFAULTS)[kind]
+            surroundings = {
+                "name": noise.CLASSES[kind][0], "db": level, "required": level + noise.MARGIN_DB,
+            }
         surface = self.data.surface_grid.index(x, y)
         return {
             "gmina": self.gmina_at(lon, lat),
             "elevation_m": round(float(self.data.terrain[surface]), 1),
             "v10_class": int(self.data.v10_class[cell]),
-            "sirens": sorted(heard, key=lambda item: -item["db"])[:8],
+            "noise": surroundings,
+            "voice_db": next((item["db"] for item in heard if item["digital"]), None),
+            "sirens": heard[:8],
         }
 
     # -- obrazy -------------------------------------------------------------------------
@@ -404,10 +464,18 @@ class Engine:
         )
         return buffer.getvalue()
 
-    def render(self, result: Result, layer: str) -> bytes:
+    def audible_classes(self, result: Result, background: Sequence[float] | None = None) -> np.ndarray:
+        """1 = poza zasięgiem, 2 = co najmniej 65 dB(A), ale za cicho wobec tła, 3 = słychać."""
+        heard = result.best >= self.required(background)
+        classes = np.where(result.best >= self.codes[THRESHOLDS[0]], 2, 1).astype(np.uint8)
+        classes[heard] = 3
+        classes[~self.mask] = 0
+        return classes
+
+    def render(self, result: Result, layer: str, background: Sequence[float] | None = None) -> bytes:
         clear = (0, 0, 0, 0)
         outside = (120, 30, 40, 90)
-        if layer in ("coverage", "v10", "v10bdot"):
+        if layer in ("coverage", "voice", "v10", "v10bdot"):
             classes = np.zeros(self.data.grid.shape, np.uint8)
             classes[self.mask] = 1
             if layer == "v10bdot":
@@ -415,12 +483,17 @@ class Engine:
             for i, t in enumerate(THRESHOLDS):
                 hit = {
                     "coverage": lambda t=t: result.best >= self.codes[t],
+                    "voice": lambda t=t: result.voice >= self.codes[t],
                     "v10": lambda t=t: self.data.v10_class >= t,
                     "v10bdot": lambda t=t: levels >= t,
                 }[layer]()
                 classes[hit & self.mask] = i + 2
             return self._png(classes, [
                 clear, outside, (134, 182, 239, 130), (57, 135, 229, 140), (24, 79, 149, 150),
+            ])
+        if layer == "audible":
+            return self._png(self.audible_classes(result, background), [
+                clear, outside, (250, 178, 25, 170), (57, 135, 229, 140),
             ])
         if layer == "diff":
             t = self.codes[THRESHOLDS[0]]

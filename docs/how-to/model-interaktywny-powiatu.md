@@ -91,6 +91,22 @@ W sekcji „Propozycje miejsc” są trzy sposoby wyboru:
 Oba przeliczane tryby uwzględniają zmiany w scenariuszu. Warstwa „V10 z BDOT10k” pokazuje
 model krajowy z karami według BDOT10k i też reaguje na zmiany.
 
+## Hałas tła i komunikaty głosowe
+
+Pod głównym wynikiem są trzy dodatkowe: ilu mieszkańców słyszy sygnał ponad hałasem tła, ilu ma
+w zasięgu głos z syren cyfrowych i ilu słyszy ten głos ponad tłem. Te same kryteria można wybrać
+w polu „Ludność w zasięgu”, wtedy dotyczy ich też tabela gmin. Na mapie służą do tego warstwy
+„Ponad tłem” i „Głos”.
+
+Poziomy tła zmienia się w „Zakładany hałas tła” (całe dB, od 40 do 80). Własne poziomy zapisują
+się razem z analizą i trafiają do raportu. Eksport CSV ich nie obejmuje.
+
+Zestaw `2403` ma już potrzebne dane. Po ponownym `soia live prepare` dodaj je poleceniem:
+
+```bash
+docker compose -f deploy/local.yml run --rm app noise
+```
+
 ## Zapisywanie analiz
 
 Sekcja „Zapisane analizy” przechowuje dodane, wyłączone i zmienione syreny pod własną nazwą.
@@ -115,6 +131,7 @@ Przycisk **Pobierz raport PDF** tworzy raport z bieżącego scenariusza, także 
 - pokrycie według modelu terenowego, V10 krajowego i V10 z BDOT10k, dla obszaru i gmin;
 - warianty rozbudowy: scenariusz z propozycjami V13 (opublikowanymi i policzonymi na BDOT10k)
   oraz z doborem dla wszystkich mieszkańców;
+- słyszalność ponad hałasem tła i zasięg głosu z syren cyfrowych, z mapami i przyjętymi poziomami;
 - mapę pokrycia, mapę zmian, mapy V10 i mapę skutków każdej listy propozycji;
 - liczbę syren i sposób montażu w gminach (na budynku lub poza nim, oszacowane z BDOT10k);
 - szacunkowe koszty scenariusza i wariantów, także według gmin;
@@ -177,6 +194,7 @@ soia live cover --data data/live/0206-0261
 
 ```bash
 soia live models --data data/live/0206-0261
+soia live noise --data data/live/0206-0261
 ```
 
 ```bash

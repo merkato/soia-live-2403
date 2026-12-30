@@ -57,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
         ("terrain", "podmień teren gotowego zestawu na NMT GUGiK"),
         ("cover", "podmień las i zabudowę w powiecie na BDOT10k"),
         ("models", "dodaj dane do V10 z BDOT10k, V13 i doboru miejsc"),
+        ("noise", "dodaj rodzaj hałasu tła z BDOT10k"),
     ):
         step = live_commands.add_parser(name, help=text)
         step.add_argument("--data", type=Path, default=Path("data/live/2403"))
@@ -170,6 +171,7 @@ def _live(args: argparse.Namespace) -> None:
             return
         from .live.prepare import (
             add_national_models,
+            add_noise,
             check_sources,
             dataset_code,
             prepare,
@@ -178,7 +180,8 @@ def _live(args: argparse.Namespace) -> None:
         )
     except ImportError as error:
         raise RuntimeError(f"brak zależności ({error.name}); zainstaluj dodatek 'live'") from error
-    steps = {"check": check_sources, "terrain": replace_terrain, "cover": replace_cover}
+    steps = {"check": check_sources, "terrain": replace_terrain, "cover": replace_cover,
+             "noise": add_noise}
     if args.live_command == "models":
         result = add_national_models(args.data, args.cache, args.manifest)
         print(json.dumps(result, ensure_ascii=False, indent=2))

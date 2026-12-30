@@ -21,7 +21,8 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
 4. Syrena `SOiA-20260416-83861` ma w ewidencji gminę Słomniki, a współrzędne w powiecie
    cieszyńskim. Do wyjaśnienia z właścicielem danych; nie usuwać samodzielnie.
 5. `soia live models` dodaje V10 z BDOT10k, metodę V13 i dobór miejsc dla wszystkich
-   mieszkańców (`national.py`, `placement.py`). Po `prepare` uruchom `terrain`, `cover`, `models`.
+   mieszkańców (`national.py`, `placement.py`). Po `prepare` uruchom `terrain`, `cover`, `models`, `noise`.
+   Hałas tła + 15 dB i głos z syren cyfrowych: `noise.py`; poziomy tła to założenia, nie pomiar.
 6. Obszar KM PSP Jelenia Góra (0261 i 0206) ma od 2026-12-29 osobne repozytorium
    `merkato/soia-live-jelenia-gora`, z danymi i portem 8001. Kod w `src/soia/live` jest wspólny,
    różnią się tylko domyślne ścieżki, więc poprawki przenoś do obu repozytoriów.

@@ -35,8 +35,8 @@ from reportlab.platypus import (
 )
 from shapely.geometry import shape
 
-from . import national, placement
-from .engine import THRESHOLDS, Engine, Result
+from . import national, noise, placement
+from .engine import THRESHOLDS, Engine, Result, is_digital
 
 FONTS = (
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -49,6 +49,10 @@ HEAD, UP, DOWN = colors.HexColor("#eef2f7"), "#0a6b0a", "#b3400f"
 COVERAGE = {
     1: ("#c9a5ab", "poniżej 65 dB(A)"), 2: ("#8fb8ee", "65–70 dB(A)"),
     3: ("#3987e5", "70–75 dB(A)"), 4: ("#184f95", "75 dB(A) i więcej"),
+}
+AUDIBLE = {
+    1: ("#c9a5ab", "poza zasięgiem"), 2: ("#fab219", "≥ 65 dB(A), ale za cicho wobec tła"),
+    3: ("#3987e5", "słychać: tło + 15 dB lub więcej"),
 }
 CHANGE = {
     1: ("#dadde2", "bez zmian, w zasięgu"), 2: ("#a9afb8", "bez zmian, poza zasięgiem"),
@@ -97,9 +101,13 @@ def _money(value: float) -> str:
     return f"{_number(value)}\u00a0zł"
 
 
-def _share(row: dict[str, Any], threshold: int) -> str:
+def _part(row: dict[str, Any], field: str) -> str:
     total = row["total"]
-    return f"{_number(100 * row[f'ge{threshold}'] / total if total else 0, 1)}%"
+    return f"{_number(100 * row[field] / total if total else 0, 1)}%"
+
+
+def _share(row: dict[str, Any], threshold: int) -> str:
+    return _part(row, f"ge{threshold}")
 
 
 class _Map(Flowable):
@@ -454,10 +462,14 @@ def _places(items: list[dict]) -> dict[tuple[float, float], dict]:
 
 class _Report:
     def __init__(self, engine: Engine, operations: list[dict], name: str, threshold: int,
-                 power: int, count: int, masts: bool):
+                 power: int, count: int, masts: bool, background: list[float] | None = None):
         self.engine, self.operations, self.name, self.t = engine, operations, name, threshold
         self.base, self.now = engine.baseline, engine.evaluate(operations)
         self.changed = bool(operations)
+        self.background = background or list(noise.DEFAULTS)
+        self.has_noise = engine.data.noise is not None
+        heard = engine.summary(self.now, self.background)
+        self.heard, self.heard_base = heard["population"], heard["baseline"]
         self.power, self.masts = power, masts
         self.variants = _variants(engine, operations, power, count, masts)
         self.regular, self.bold = _fonts()
@@ -498,17 +510,21 @@ class _Report:
         covered = {t: levels >= t for t in THRESHOLDS}
         return covered, engine._population_by_class(covered)
 
-    def _markers(self, proposals: list[dict] = (), letter: str = "") -> list[tuple]:
+    def _markers(self, proposals: list[dict] = (), letter: str = "",
+                 only: set[str] | None = None) -> list[tuple]:
+        """`only` ogranicza mapę do syren o podanych numerach."""
         operations = {op["nr_ref"]: op for op in self.operations}
         engine, markers = self.engine, []
         for siren in sorted(self.engine.data.sirens, key=lambda s: s["in_powiat"]):
+            if only is not None and siren["nr_ref"] not in only:
+                continue
             op = operations.get(siren["nr_ref"], {})
             state = {"disable": "off", "update": "edited"}.get(
                 op.get("operation"), "active" if siren["in_powiat"] else "outside")
             moved = {**siren, **{k: op[k] for k in ("lat", "lon") if op.get(k) is not None}}
             markers.append((*engine.project(moved["lon"], moved["lat"]), state, ""))
         for op in self.operations:
-            if op["operation"] == "add":
+            if op["operation"] == "add" and (only is None or op["nr_ref"] in only):
                 markers.append((*engine.project(op["lon"], op["lat"]), "added", ""))
         places: dict[tuple[float, float], list[int]] = {}
         for i, item in enumerate(proposals, 1):  # kilka luk może wskazać ten sam budynek
@@ -583,6 +599,13 @@ class _Report:
             self._table(["Próg", "Stan z ewidencji", "Ten scenariusz", "Zmiana, os."], [
                 [f"≥ {x} dB(A)", _share(base, x), _share(now, x), _signed(now[f"ge{x}"] - base[f"ge{x}"])]
                 for x in THRESHOLDS], [5, 2, 2, 2]),
+            Paragraph("Słyszalność ponad tłem i komunikaty głosowe", self.h2),
+            self._table(["Kryterium", "Stan z ewidencji", "Ten scenariusz", "Zmiana, os."], [
+                [label, _part(self.heard_base[0], field), _part(self.heard[0], field),
+                 _signed(self.heard[0][field] - self.heard_base[0][field])]
+                for field, label in self._criteria()], [5, 2, 2, 2]),
+            Paragraph("Dotyczy osób na zewnątrz budynków. Założenia są w rozdziale „Hałas tła i komunikaty "
+                      "głosowe”.", self.small),
             Paragraph(f"Warianty rozbudowy, co najmniej {t} dB(A)", self.h2),
             self._variant_table(),
             Paragraph("Każdy wariant to ten scenariusz z włączonymi wszystkimi propozycjami z danej listy. "
@@ -591,6 +614,12 @@ class _Report:
                       "„Szacunkowe koszty”.", self.small),
         ]
         return out
+
+    def _criteria(self) -> list[tuple[str, str]]:
+        fields = [("audible", "Sygnał głośniejszy od tła o co najmniej 15 dB"),
+                  ("voice65", "Głos z syren cyfrowych, co najmniej 65 dB(A)"),
+                  ("voice_audible", "Głos głośniejszy od tła o co najmniej 15 dB")]
+        return [item for item in fields if self.has_noise or item[0] == "voice65"]
 
     def _variant_table(self) -> Table:
         t = self.t
@@ -692,6 +721,56 @@ class _Report:
         if self.has_v10_bdot:
             out += [Spacer(1, 6), self._map(_coverage_classes(engine, self.v10_now[0]), COVERAGE,
                                             "V10 z karami BDOT10k, ten scenariusz", markers, part)]
+        return out
+
+    def hearing(self) -> list:
+        """Hałas tła + 15 dB i zasięg głosu z syren cyfrowych."""
+        engine, now, base = self.engine, self.heard, self.heard_base
+        digital = {s["nr_ref"] for s in self.now.active if is_digital(s)}
+        voice = {t: self.now.voice >= engine.codes[t] for t in THRESHOLDS}
+        out = [PageBreak(), Paragraph("Hałas tła i komunikaty głosowe", self.h1)]
+        if self.has_noise:
+            people = [float(engine.data.population[engine.data.noise == i].sum())
+                      for i in range(1, len(noise.CLASSES) + 1)]
+            out += [
+                Paragraph("Wytyczne CNBOP-PIB z 2026 r. (za PN-EN ISO 7731) wymagają, by sygnał był głośniejszy od "
+                          "średniego hałasu tła o co najmniej 15 dB(A). W cichym terenie wystarcza więc mniej niż "
+                          "65 dB(A), a przy ruchliwej drodze potrzeba więcej.", self.text),
+                self._table(["Teren", "Przyjęte tło", "Potrzebny sygnał", "Mieszkańcy"], [
+                    [name, f"{_number(level, 1).removesuffix(',0')} dB(A)"
+                     + ("" if level == default else f" (domyślnie {_number(default)})"),
+                     f"{_number(level + noise.MARGIN_DB, 1).removesuffix(',0')} dB(A)", _number(count)]
+                    for (name, default), level, count in zip(noise.CLASSES, self.background, people, strict=True)
+                ], [4.6, 2.6, 2, 1.6]),
+                Paragraph("Poziomy tła to założenie planistyczne dla typowego dnia, a nie pomiar. Teren i klasy dróg "
+                          "pochodzą z BDOT10k; kolej, wiatr i pojedyncze źródła hałasu nie są uwzględnione.", self.small),
+            ]
+        fields = self._criteria()
+        short = {"audible": "Ponad tłem", "voice65": "Głos ≥ 65 dB(A)", "voice_audible": "Głos ponad tłem"}
+        rows = [[escape(row["nazwa"] if i else f"Razem: {row['nazwa']}"), _number(row["total"]),
+                 *(cell for field, _ in fields
+                   for cell in (_part(row, field), _signed(row[field] - base[i][field])))]
+                for i, row in enumerate(now)]
+        out += [
+            Paragraph("Gminy", self.h2),
+            self._table(["Gmina", "Mieszkańcy",
+                         *(cell for field, _ in fields for cell in (short[field], "Zmiana, os."))],
+                        rows, [2.9, 2, *[1.6, 1.4] * len(fields)], strong=(0,)),
+            Paragraph("„Zmiana” to różnica między tym scenariuszem a stanem z ewidencji.", self.small),
+            Paragraph(f"Komunikat głosowy nadają tylko syreny cyfrowe, w obliczeniach {len(digital)} z "
+                      f"{len(self.now.active)} działających (razem z syrenami do 10 km poza obszarem). Wynik "
+                      "mówi, gdzie głos jest wystarczająco głośny, a nie gdzie jest zrozumiały: zrozumiałość "
+                      "zależy też od pogłosu, echa i nakładania się kilku syren i wymaga pomiaru wskaźnika STI. "
+                      "Wyniki dotyczą osób na zewnątrz budynków.", self.text),
+            PageBreak(),
+        ]
+        if self.has_noise:
+            out += [self._map(engine.audible_classes(self.now, self.background), AUDIBLE,
+                              "Sygnał syren wobec hałasu tła, ten scenariusz",
+                              self._markers(), 0.47), Spacer(1, 6)]
+        out.append(self._map(_coverage_classes(engine, voice), COVERAGE,
+                             "Głos: tylko syreny cyfrowe, ten scenariusz",
+                             self._markers(only=digital), 0.47))
         return out
 
     def proposals(self) -> list:
@@ -1035,8 +1114,8 @@ class _Report:
         canvas.restoreState()
 
     def build(self) -> bytes:
-        story = [*self.summary(), KeepTogether(self.gminy()), *self.changes(), *self.maps(), *self.proposals(),
-                 *self.mounting(), *self.costs(), *self.pareto(), *self.sirens(), *self.method()]
+        story = [*self.summary(), KeepTogether(self.gminy()), *self.changes(), *self.maps(), *self.hearing(),
+                 *self.proposals(), *self.mounting(), *self.costs(), *self.pareto(), *self.sirens(), *self.method()]
         buffer = io.BytesIO()
         SimpleDocTemplate(
             buffer, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=14 * mm, bottomMargin=16 * mm,
@@ -1046,5 +1125,6 @@ class _Report:
 
 
 def build_report(engine: Engine, operations: list[dict[str, Any]], *, name: str = "", threshold: int = 65,
-                 power: int = 900, count: int = 5, masts: bool = True) -> bytes:
-    return _Report(engine, operations, name, threshold, power, count, masts).build()
+                 power: int = 900, count: int = 5, masts: bool = True,
+                 background: list[float] | None = None) -> bytes:
+    return _Report(engine, operations, name, threshold, power, count, masts, background).build()

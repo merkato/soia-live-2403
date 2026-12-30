@@ -21,7 +21,7 @@ from soia.data import read_csv, table_path
 from soia.release import load_manifest
 from soia.teryt import parse_teryt
 
-from . import national, sources
+from . import national, noise, sources
 from .dataset import Dataset, Grid, load_dataset, powiat_codes, save_dataset
 
 BUFFER_M = 10_000.0  # większy niż zasięg swobodny syreny 1200 W (9 487 m)
@@ -472,6 +472,31 @@ def add_national_models(root: Path, cache: Path, manifest_path: Path) -> dict[st
     return {
         "output": str(root), "miejsca": count,
         "ludnosc_w_strefie": round(float(dataset.population[dataset.risk > 0].sum())),
+    }
+
+
+def add_noise(root: Path, cache: Path) -> dict[str, Any]:
+    """Dodaje rodzaj hałasu tła z BDOT10k; reszta zestawu bez zmian."""
+    dataset = load_dataset(root)
+    frames = sources.bdot10k_frames(
+        powiat_codes(dataset.meta), cache, noise.LAYERS, required=("OT_PTZB_A", "OT_SKJZ_L")
+    )
+    try:
+        classes = noise.classify(dataset.grid, frames)
+    except ValueError as error:
+        raise sources.SourceError(str(error)) from error
+    dataset.noise = np.where(dataset.mask, classes, 0).astype(np.uint8)
+    label = "Hałas tła:"
+    dataset.meta["sources"] = [
+        item for item in dataset.meta["sources"] if not item.startswith(label)
+    ] + [f"{label} rodzaj terenu i klasy dróg z BDOT10k (GUGiK), poziomy przyjęte jako założenie"]
+    save_dataset(dataset, root)
+    return {
+        "output": str(root),
+        "ludnosc_wedlug_tla": {
+            name: round(float(dataset.population[dataset.noise == i].sum()))
+            for i, (name, _) in enumerate(noise.CLASSES, 1)
+        },
     }
 
 
