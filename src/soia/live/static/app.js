@@ -905,6 +905,7 @@ function drawAccount() {
   $("account").hidden = !session.user && !several;
   $("user").textContent = session.user?.name ?? "";
   $("logout").hidden = !session.user;
+  $("admin").hidden = !session.user?.admin;
   $("logout").onclick = logOut;
   $("area-label").hidden = !several || !area;
   $("area").replaceChildren(...session.areas.map((item) => new Option(item.name, item.code, false, item.code === area)));

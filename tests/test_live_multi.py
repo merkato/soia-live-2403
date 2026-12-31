@@ -178,3 +178,23 @@ def test_terrain_must_cover_each_powiat(tmp_path, monkeypatch):
         prep.replace_terrain(tmp_path, tmp_path)
     monkeypatch.setattr(sources, "gugik_terrain", lambda *a: np.full((300, 300), 400, "f4"))
     assert prep.replace_terrain(tmp_path, tmp_path)["pokrycie_powiatu"] == {"0206": 1, "0261": 1}
+
+
+def test_town_and_rural_gmina_with_one_name_are_told_apart():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from soia.live import prepare as prep
+
+    x, y = 480000.0, 220000.0
+    frame = gpd.GeoDataFrame({"teryt_gmi": ["0207011", "0207032", "0207043"], "gmina": ["Góra", "Góra", "Lubawka"]},
+                             geometry=[box(x + i * 1000, y, x + i * 1000 + 1000, y + 1000) for i in range(3)], crs=2180)
+    named = prep.distinct_names(frame)
+    assert list(named.gmina) == ["Góra (miasto)", "Góra (gmina wiejska)", "Lubawka"]
+    points = gpd.GeoSeries(gpd.points_from_xy([x + 500, x + 1500, x + 2500, x + 9000], [y + 500] * 4), crs=2180).to_crs(4326)
+    # Nazwa spoza swojego terenu zostaje, żeby panel pokazał ją „do sprawdzenia”.
+    items = [{"gmina": "Góra", "lon": p.x, "lat": p.y} for p in points]
+    assert [i["gmina"] for i in prep._rename_by_place(items, named)] == [
+        "Góra (miasto)", "Góra (gmina wiejska)", "Góra", "Góra"]
+    single = frame.iloc[1:].reset_index(drop=True)
+    assert "ewidencja" not in prep.distinct_names(single) and prep._rename_by_place(items, single) is items

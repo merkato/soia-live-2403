@@ -8,7 +8,7 @@ services:
     image: soia-wiele:1
     pull_policy: never           # obraz przychodzi z komputera przez `docker load`
     restart: unless-stopped
-    command: ["serve", "--host", "0.0.0.0", "--areas", "/areas", "--state", "/state"]
+    command: ["serve", "--host", "0.0.0.0", "--areas", "/areas", "--state", "/state", "--max-loaded", "6"]
     environment:
       NUMBA_NUM_THREADS: 4
       # Port widać tylko w sieci `edge`, a Caddy sam ustawia adres klienta.
@@ -20,8 +20,8 @@ services:
       - areas:/areas
       - state:/state
       - numba:/var/cache/numba   # skompilowane obliczenia zostają po wymianie kontenera
-    mem_limit: 2g                # serwer ma 12 GB i dzieli je z Sophią i Karoliną
-    memswap_limit: 2g
+    mem_limit: 4g                # 5 obszarów; serwer ma 12 GB i dzieli je z Sophią i Karoliną
+    memswap_limit: 4g
     cpus: 4
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

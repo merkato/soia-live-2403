@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>SOIA live: konta</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="admin">
+<main>
+  <div class="row"><h1>Konta i obszary</h1><a href="/">Wróć do mapy</a></div>
+  <p id="message" role="alert"></p>
+
+  <section id="new-link" tabindex="-1" hidden>
+    <h2 id="link-title"></h2>
+    <input id="link" readonly aria-label="Link do ustawienia hasła">
+    <div class="buttons"><button id="copy" class="primary">Kopiuj link</button><button id="hide-link">Ukryj</button></div>
+    <p class="muted">Przekaż link tej osobie. Działa raz, przez 7 dni, i nie da się go wyświetlić ponownie.</p>
+  </section>
+
+  <section>
+    <h2>Nowe konto</h2>
+    <form id="new" autocomplete="off">
+      <div class="fields">
+        <label class="field">Login <input id="new-login" placeholder="np. j.kowalski" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+        <label class="field">Imię i nazwisko lub jednostka <input id="new-name" maxlength="80" required></label>
+      </div>
+      <fieldset><legend>Obszary</legend><div id="new-areas"></div></fieldset>
+      <label class="check"><input type="checkbox" id="new-admin"> Administrator: zarządza kontami i otwiera wszystkie obszary</label>
+      <div class="buttons"><button class="primary">Utwórz konto</button></div>
+    </form>
+  </section>
+
+  <section>
+    <h2>Konta <span id="count"></span></h2>
+    <div id="users"><p class="muted">Wczytywanie…</p></div>
+  </section>
+</main>
+<script src="/static/admin.js"></script>
+</body>
+</html>

@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const code = location.hash.match(/^#kod=([\w-]+)$/)?.[1];
 const next = new URLSearchParams(location.search).get("dalej") ?? "";
 // Tylko adresy tej aplikacji: link nie może przekierować na obcą stronę.
-const target = /^\/[\d-]+\/(#s=[\w-]+)?$/.test(next) ? next : "/";
+const target = /^\/([\d-]+\/(#s=[\w-]+)?|administracja)$/.test(next) ? next : "/";
 
 if (code) {
   history.replaceState(null, "", "/logowanie");

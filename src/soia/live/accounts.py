@@ -157,6 +157,29 @@ class Accounts:
             if not active:
                 db.execute("DELETE FROM sessions WHERE login=?", (login,))
 
+    def update(self, login: str, *, name: str | None = None, admin: bool | None = None,
+               active: bool | None = None, areas: Iterable[str] | None = None) -> None:
+        """Zmienia podane pola naraz; `areas` zastępuje całe przypisanie."""
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            login = self._existing(db, login)
+            if name is not None:
+                db.execute("UPDATE users SET name=? WHERE login=?", (name.strip() or login, login))
+            if admin is not None:
+                db.execute("UPDATE users SET admin=? WHERE login=?", (int(admin), login))
+            if active is not None:
+                db.execute("UPDATE users SET active=? WHERE login=?", (int(active), login))
+                if not active:
+                    db.execute("DELETE FROM sessions WHERE login=?", (login,))
+            if areas is not None:
+                db.execute("DELETE FROM grants WHERE login=?", (login,))
+                db.executemany("INSERT OR IGNORE INTO grants VALUES (?,?)", [(login, a) for a in areas])
+            # Bez administratora nikt nie mógłby już zarządzać kontami w aplikacji.
+            if (admin is False or active is False) and db.execute(
+                "SELECT 1 FROM users WHERE admin=1 AND active=1"
+            ).fetchone() is None:
+                raise AccountError("Musi zostać co najmniej jeden aktywny administrator")
+
     def list(self) -> list[dict[str, Any]]:
         with closing(self._connect()) as db:
             grants: dict[str, list[str]] = {}
@@ -164,8 +187,10 @@ class Accounts:
                 grants.setdefault(login, []).append(area)
             return [
                 {"login": r[0], "name": r[1], "admin": bool(r[2]), "active": bool(r[3]),
-                 "password_set": r[4] is not None, "areas": grants.get(r[0], [])}
-                for r in db.execute("SELECT login,name,admin,active,password FROM users ORDER BY login")
+                 "password_set": r[4] is not None, "link_active": (r[5] or 0) > time.time(),
+                 "areas": grants.get(r[0], [])}
+                for r in db.execute(
+                    "SELECT login,name,admin,active,password,code_expires FROM users ORDER BY login")
             ]
 
     # -- logowanie -----------------------------------------------------------------------

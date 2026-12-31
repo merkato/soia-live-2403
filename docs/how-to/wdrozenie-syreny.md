@@ -8,7 +8,7 @@ DNS: rekord A `syreny` wskazuje adres serwera, bez rekordu AAAA.
 
 ## Pierwszy raz
 
-Sprawdź miejsce (obraz zajmuje ok. 3 GB, a w czasie wczytywania więcej) i wolną pamięć (limit aplikacji to 2 GB):
+Sprawdź miejsce (obraz zajmuje ok. 3 GB, a w czasie wczytywania więcej) i wolną pamięć (limit aplikacji to 4 GB):
 
 ```bash
 ssh sophia 'free -h; df -h /; docker stats --no-stream; ls /opt'

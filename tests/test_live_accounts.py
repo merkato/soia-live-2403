@@ -95,9 +95,9 @@ def test_every_area_route_needs_login_and_right_area(server, login):
 
 
 def test_nothing_else_is_public(server, login):
-    public = {"/api/health", "/api/login", "/api/logout", "/api/password", "/", "/{area}/", "/{area}", "/logowanie", "/static"}
+    public = {"/api/health", "/api/login", "/api/logout", "/api/password", "/", "/{area}/", "/{area}", "/logowanie", "/administracja", "/static"}
     others = {r.path for r in server.app.routes if not r.path.startswith("/api/areas/")} - public
-    assert others == {"/api/session"}
+    assert {r for r in others if not r.startswith("/api/admin/")} == {"/api/session"}
     guest = login()
     assert guest.get("/api/session").status_code == 401
     assert guest.get("/api/health").json() == {"status": "ok"}
@@ -179,6 +179,71 @@ def test_cookie_logout_and_foreign_origin(login):
     assert guest.post("/api/login", content=iter([b"{}"])).status_code == 411
 
 
+# -- panel administratora ----------------------------------------------------------------
+
+
+def test_every_admin_route_needs_administrator(server, login):
+    routes = [(m, r.path) for r in server.app.routes if r.path.startswith("/api/admin/") for m in r.methods]
+    assert len(routes) == 4
+    guest, ania = login(), login("ania")
+    before = server.app.state.accounts.list()
+    for method, path in routes:
+        for client, status in ((guest, 401), (ania, 403)):
+            response = client.request(method, path.replace("{login}", "ania"), json={"login": "zly", "admin": True})
+            assert response.status_code == status, (method, path)
+    assert server.app.state.accounts.list() == before
+    page = guest.get("/administracja")
+    assert page.status_code == 200 and "ania" not in page.text
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+
+
+def test_admin_creates_account_and_assigns_areas(login):
+    boss, users = login("szef"), "/api/admin/users"
+    made = boss.post(users, json={"login": " J.Nowy ", "name": "Jan Nowy", "areas": [A]})
+    assert made.status_code == 201 and made.headers["cache-control"] == "no-store"
+    def row():
+        listing = boss.get(users)
+        assert made.json()["code"] not in listing.text and "scrypt" not in listing.text
+        return next(u for u in listing.json()["users"] if u["login"] == "j.nowy")
+    assert (row()["password_set"], row()["link_active"], row()["areas"]) == (False, True, [A])
+    new = login()
+    assert new.post("/api/password", json={"code": made.json()["code"], "password": PASSWORD}).status_code == 200
+    def codes():
+        return [a["code"] for a in new.get("/api/session").json()["areas"]]
+    assert codes() == [A] and row()["password_set"] and not row()["link_active"]
+    assert boss.put(f"{users}/j.nowy", json={"areas": [B], "name": "J. Nowy"}).status_code == 200
+    assert codes() == [B] and row()["name"] == "J. Nowy" and not row()["admin"]
+    # Sama zmiana nazwy nie rusza obszarów.
+    assert boss.put(f"{users}/j.nowy", json={"name": "Jan"}).status_code == 200 and codes() == [B]
+    assert new.get(users).status_code == 403
+    boss.put(f"{users}/j.nowy", json={"admin": True})
+    assert new.get(users).status_code == 200 and codes() == [A, B]
+    boss.put(f"{users}/j.nowy", json={"admin": False})
+    assert new.get(users).status_code == 403
+    again = boss.post(f"{users}/j.nowy/reset").json()["code"]
+    assert new.get("/api/session").status_code == 401
+    assert new.post("/api/password", json={"code": again, "password": PASSWORD}).status_code == 200
+    boss.put(f"{users}/j.nowy", json={"active": False})
+    assert new.get("/api/session").status_code == 401
+
+
+def test_admin_mistakes_are_refused(server, login):
+    boss, users = login("szef"), "/api/admin/users"
+    before = server.app.state.accounts.list()
+    for body in ({"login": "ania"}, {"login": "zażółć"}, {"login": "x.y", "areas": ["9999"]}, {}):
+        assert boss.post(users, json=body).status_code == 422, body
+    for name, body in (("ania", {"areas": [A, "9999"]}), ("nikt", {"name": "x"}), ("szef", {"admin": False}),
+                       ("SZEF", {"active": False}), ("ania", {"name": "x" * 81})):
+        assert boss.put(f"{users}/{name}", json=body).status_code == 422, name
+    assert boss.post(f"{users}/szef/reset").status_code == 422
+    assert boss.post(users, json={"login": "obcy"}, headers={"origin": "https://zla.example"}).status_code == 403
+    assert server.app.state.accounts.list() == before
+    # Przypisanie do obszaru bez danych nie przeszkadza w zmianie pozostałych.
+    server.app.state.accounts.grant("ania", ["0101"])
+    assert boss.put(f"{users}/ania", json={"areas": [A, "0101"]}).status_code == 200
+    server.app.state.accounts.revoke("ania", ["0101"])
+
+
 # -- konta -------------------------------------------------------------------------------
 
 
@@ -204,6 +269,18 @@ def test_password_code_works_once_and_expires(store, monkeypatch):
     monkeypatch.setattr(acc.time, "time", lambda: now + acc.CODE_DAYS * 86400 + 1)
     with pytest.raises(acc.AccountError, match="nieważny"):
         store.set_password(code, PASSWORD)
+
+
+def test_last_administrator_stays(store):
+    store.add("szef", admin=True)
+    store.add("drugi", admin=True)
+    store.update("drugi", admin=False, areas=[A])
+    for change in ({"admin": False}, {"active": False}):
+        with pytest.raises(acc.AccountError, match="administrator"):
+            store.update("szef", areas=[B], **change)
+    rows = {u["login"]: u for u in store.list()}
+    assert rows["szef"]["admin"] and rows["szef"]["active"] and rows["szef"]["areas"] == []
+    assert rows["drugi"]["areas"] == [A]
 
 
 def test_nothing_secret_is_stored(store):

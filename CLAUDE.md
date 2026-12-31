@@ -36,5 +36,7 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
    (paczki, wczytywanie na żądanie), `accounts.py` (konta), instrukcja `docs/how-to/kilka-powiatow.md`.
    Nowe ścieżki z danymi dodawaj tylko do routera `api` w `app.py`, bo tam jest reguła dostępu.
    Nazwy rodzajów syren są w danych (`siren_kinds` w `meta.json`), nie w kodzie.
+   Paczki z 2026-12-31: 0206-0261, 0207, 2403, 2469 i 2604-2661 (powiat kielecki z Kielcami); poza 2403 dane są tylko w paczkach.
    Serwer `syreny.giswgorach.pl`: `deploy/syreny.yml`, `deploy/syreny.caddy`, instrukcja
-   `docs/how-to/wdrozenie-syreny.md`. Został panel administratora.
+   `docs/how-to/wdrozenie-syreny.md`. Panel administratora: `/administracja`, ścieżki tylko w routerze `panel`
+   (`/api/admin`), bo tam jest reguła roli.

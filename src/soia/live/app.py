@@ -7,12 +7,13 @@ z logowaniem, w którym użytkownik otwiera tylko przypisane mu obszary.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import sqlite3
 import tempfile
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -131,6 +132,22 @@ class SavedScenario(Scenario):
     name: str = Field(min_length=1, max_length=120)
 
 
+class NewUser(BaseModel):
+    login: str = Field(max_length=64)
+    name: str = Field("", max_length=80)
+    areas: list[str] = Field(default_factory=list, max_length=400)
+    admin: bool = False
+
+
+class UserChange(BaseModel):
+    """Zmiana konta; pominięte pola zostają bez zmian."""
+
+    name: str | None = Field(None, max_length=80)
+    areas: list[str] | None = Field(None, max_length=400)
+    admin: bool | None = None
+    active: bool | None = None
+
+
 class Credentials(BaseModel):
     login: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=400)
@@ -234,6 +251,15 @@ def current_user(request: Request) -> User | None:
 CurrentUser = Annotated[User | None, Depends(current_user)]
 
 
+def administrator(user: CurrentUser) -> User:
+    if user is None or not user.admin:
+        raise HTTPException(403, "Ta część jest tylko dla administratora")
+    return user
+
+
+Administrator = Annotated[User, Depends(administrator)]
+
+
 def area_engine(area: str, user: CurrentUser, request: Request) -> Engine:
     """Silnik obszaru; cudzy obszar wygląda tak samo jak nieistniejący."""
     allowed = user is None or user.may_open(area)
@@ -314,6 +340,10 @@ def create_app(
     async def invalid_update(_: Request, error: InventoryUpdateError) -> JSONResponse:
         return JSONResponse({"detail": str(error)}, status_code=422)
 
+    @app.exception_handler(AccountError)
+    async def invalid_account(_: Request, error: AccountError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=422)
+
     @app.get("/api/health")
     def health() -> dict:
         return {"status": "ok"} if login_required else {
@@ -365,6 +395,51 @@ def create_app(
             response = JSONResponse({"status": "ok"})
             response.delete_cookie(SESSION_COOKIE)
             return response
+
+        # -- administracja: reguła roli obejmuje całą grupę ---------------------------------
+        panel = APIRouter(prefix="/api/admin", dependencies=[Depends(administrator)])
+        log = logging.getLogger("uvicorn.error")
+
+        def check_areas(codes: list[str] | None, kept: Iterable[str] = ()) -> None:
+            if unknown := sorted(set(codes or ()) - set(app.state.areas.codes()) - set(kept)):
+                raise HTTPException(422, f"Nie ma obszaru: {', '.join(unknown)}")
+
+        @panel.get("/users")
+        def users() -> dict:
+            areas = app.state.areas
+            return {"users": app.state.accounts.list(),
+                    "areas": [found for c in areas.codes() if (found := areas.describe(c))]}
+
+        @panel.post("/users", status_code=201)
+        def add_user(body: NewUser, boss: Administrator) -> dict:
+            check_areas(body.areas)
+            code = app.state.accounts.add(body.login, body.name, body.areas, body.admin)
+            log.info("Administrator %s: nowe konto %s", boss.login, body.login.strip().lower())
+            return {"code": code}
+
+        @panel.put("/users/{login}")
+        def change_user(login: str, body: UserChange, boss: Administrator) -> dict:
+            store, login = app.state.accounts, login.strip().lower()
+            if login == boss.login and (body.admin is False or body.active is False):
+                raise HTTPException(422, "Nie możesz odebrać uprawnień ani zablokować własnego konta")
+            # Przypisanie do obszaru, którego paczki chwilowo nie ma, może zostać.
+            check_areas(body.areas, next((u["areas"] for u in store.list() if u["login"] == login), ()))
+            changes = body.model_dump(exclude_none=True)
+            store.update(login, **changes)
+            log.info("Administrator %s: konto %s, zmiana: %s", boss.login, login,
+                     ", ".join(f"{k}={v}" for k, v in changes.items() if k != "name") or "nazwa")
+            return {"status": "ok"}
+
+        @panel.post("/users/{login}/reset")
+        def reset_user(login: str, boss: Administrator) -> dict:
+            login = login.strip().lower()
+            if login == boss.login:
+                raise HTTPException(422, "Własne hasło zresetuje inny administrator albo polecenie na serwerze")
+            code = app.state.accounts.reset(login)
+            log.info("Administrator %s: nowy link do hasła dla konta %s", boss.login, login)
+            return {"code": code}
+
+        app.include_router(panel)
 
     # -- obszar ---------------------------------------------------------------------------
     @api.get("/config")
@@ -601,6 +676,11 @@ def create_app(
     @app.get("/logowanie", include_in_schema=False)
     def login_page() -> FileResponse:
         return FileResponse(STATIC / "login.html", headers=PAGE_HEADERS)
+
+    if login_required:
+        @app.get("/administracja", include_in_schema=False)
+        def admin_page() -> FileResponse:
+            return FileResponse(STATIC / "admin.html", headers=PAGE_HEADERS)
 
     # Adres obszaru to jego kod, np. /2403/ albo /0206-0261/.
     @app.get("/{area}/", include_in_schema=False)

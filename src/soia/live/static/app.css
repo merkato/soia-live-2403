@@ -75,6 +75,25 @@ button:disabled{opacity:.5;cursor:default}
 .login{display:block;padding:0 18px}
 .login input{display:block;width:100%;margin:4px 0 12px;padding:8px 9px;border:1px solid #b9c1cb;border-radius:5px}
 .login h1{margin-bottom:12px}
+#admin{margin-left:auto;color:var(--accent)}
+.admin{display:block}
+.admin main{max-width:760px;margin:0 auto;padding:20px 18px 60px}
+.admin section{margin-top:22px}
+.admin h2{font-size:16px;margin-bottom:8px}
+.admin form{padding:14px;margin-bottom:12px;border:1px solid var(--line);border-radius:6px}
+.admin form.blocked{background:var(--soft)}
+.admin h3{margin:0;font-size:15px;overflow-wrap:anywhere}
+.admin fieldset{margin:12px 0 0;padding:0;border:0}
+.admin legend{padding:0;font-weight:600}
+.admin .check{margin-top:6px}
+.admin fieldset+.check{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.admin .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.admin .primary{width:auto}
+.admin a{color:var(--accent)}
+.admin [role=alert]{color:var(--bad)}
+.admin [role=alert]:empty{display:none}
+#new-link{padding:14px;border:1px solid var(--accent);border-radius:6px}
+#new-link input{width:100%;padding:7px 9px;border:1px solid #b9c1cb;border-radius:5px}
 #error{color:var(--bad);min-height:1.45em}
 #criteria{margin:10px 0 6px}
 #noise summary{cursor:pointer}

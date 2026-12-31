@@ -68,7 +68,24 @@ Konto administratora ma dostęp do wszystkich obszarów:
 docker compose -f deploy/wiele.yml run --rm app user add LOGIN --name "Imię Nazwisko" --admin --state /state --url http://localhost:8002
 ```
 
-Zwykłe konto ma tylko przypisane obszary:
+Pierwsze konto administratora trzeba założyć tym poleceniem. Kolejne wygodniej tworzyć w panelu.
+
+### Panel administratora
+
+Po zalogowaniu administrator ma obok swojej nazwy link „Konta” (adres `/administracja`). Może tam:
+
+- utworzyć konto, wybrać jego obszary i skopiować jednorazowy link do ustawienia hasła;
+- zmienić nazwę, przypisane obszary i rolę administratora;
+- utworzyć nowy link do hasła (stare hasło i otwarte sesje przestają działać);
+- zablokować i odblokować konto.
+
+Zmiany obowiązują od razu. Link do hasła widać tylko raz, a panel go nie wysyła: trzeba go przekazać
+samemu. Administrator nie może odebrać uprawnień ani zablokować własnego konta. Nowe obszary pojawiają
+się w panelu po wgraniu paczki poleceniem `install`. Zmiany w kontach serwer zapisuje w dzienniku.
+
+### Polecenia
+
+To samo można zrobić na serwerze. Zwykłe konto ma tylko przypisane obszary:
 
 ```bash
 docker compose -f deploy/wiele.yml run --rm app user add LOGIN --name "Imię Nazwisko" --area 2403 --state /state --url http://localhost:8002
@@ -86,7 +103,7 @@ otworzy pierwszy, ten ustawi hasło.
 | `disable LOGIN`, `enable LOGIN` | blokuje i odblokowuje konto |
 | `list` | pokazuje konta i ich obszary |
 
-Każde z nich wymaga `--state /state`. Panel administratora na stronie jeszcze nie istnieje.
+Każde z nich wymaga `--state /state`.
 
 ## Zasady dostępu
 
@@ -101,7 +118,8 @@ Każde z nich wymaga `--state /state`. Panel administratora na stronie jeszcze n
 ## Pamięć
 
 Aplikacja z biblioteką zajmuje ok. 0,2 GB, a każdy wczytany obszar kolejne ok. 0,3 GB i więcej
-po raportach oraz doborze miejsc. Dwa obszary pod obciążeniem zajęły 1,3 GB. W pamięci zostają
+po raportach oraz doborze miejsc. Dwa obszary pod obciążeniem zajęły 1,3 GB,
+a pięć (w tym powiat kielecki z Kielcami, ok. 0,7 GB) ok. 2 GB w szczycie. W pamięci zostają
 cztery ostatnio używane (`serve --max-loaded`), a pierwsze wczytanie obszaru trwa
 od kilkunastu sekund do minuty. Po starcie serwer wczytuje obszary sam, w tle.
 

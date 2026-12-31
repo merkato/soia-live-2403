@@ -73,7 +73,31 @@ def load_area(layers: Path, codes: Sequence[str]) -> gpd.GeoDataFrame:
     # Siatka obejmuje prostokąt wokół całości, więc odległe powiaty wymagają osobnych zestawów.
     if gminy.union_all().buffer(BUFFER_M).geom_type != "Polygon":
         raise ValueError("Powiaty leżą zbyt daleko od siebie; przygotuj osobne zestawy")
+    return distinct_names(gminy)
+
+
+def distinct_names(gminy: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Miasto i gmina wiejska o tej samej nazwie, np. Kamienna Góra, dostają rozróżniający dopisek."""
+    double = gminy.gmina.duplicated(keep=False)
+    if double.any():
+        # Ostatnia cyfra kodu TERYT to rodzaj gminy: 1 oznacza miejską.
+        kind = gminy.teryt_gmi.str[-1].map({"1": "miasto"}).fillna("gmina wiejska")
+        gminy = gminy.assign(ewidencja=gminy.gmina.where(double),
+                             gmina=gminy.gmina.where(~double, gminy.gmina + " (" + kind + ")"))
     return gminy
+
+
+def _rename_by_place(items: list[dict[str, Any]], gminy: gpd.GeoDataFrame) -> list[dict[str, Any]]:
+    """Przy powtórzonej nazwie z ewidencji o gminie syreny decyduje jej położenie."""
+    if "ewidencja" not in gminy:
+        return items
+    points = gpd.GeoSeries(gpd.points_from_xy([i["lon"] for i in items], [i["lat"] for i in items]),
+                           crs=4326).to_crs(2180)
+    for row in gminy[gminy.ewidencja.notna()].itertuples():
+        for item, inside in zip(items, points.within(row.geometry), strict=True):
+            if inside and item["gmina"] == row.ewidencja:
+                item["gmina"] = row.gmina
+    return items
 
 
 def area_name(powiaty: list[dict[str, str]]) -> str:
@@ -255,6 +279,7 @@ def prepare(
         [data_root / "rasters/coverage-class-v10.cog.tif"], grid, Resampling.nearest
     )
     sirens = _sirens(_inventory(data_root, layers, corrections), powiat.buffer(BUFFER_M), powiat)
+    _rename_by_place(sirens, gminy)
     dataset = Dataset(
         meta={
             "teryt": dataset_code(codes),
@@ -278,7 +303,7 @@ def prepare(
         },
         grid=grid, surface_grid=surface, terrain=terrain, forest=forest, built=built,
         gmina=gmina, population=population, v10_class=np.nan_to_num(v10).astype(np.uint8),
-        sirens=sirens, proposals=_proposals(layers, codes), boundary=_boundary(gminy),
+        sirens=sirens, proposals=_rename_by_place(_proposals(layers, codes), gminy), boundary=_boundary(gminy),
     )
     save_dataset(dataset, output)
     return {
@@ -297,9 +322,12 @@ def replace_sirens(root: Path, data_root: Path, corrections: Path | None = CORRE
     """Odtwarza syreny gotowego zestawu z wydania i poprawek lokalnych; reszta danych bez zmian."""
     dataset = load_dataset(root)
     layers = data_root / "layers/soia-quickstart.gpkg"
-    powiat = load_area(layers, powiat_codes(dataset.meta)).union_all()
+    gminy = load_area(layers, powiat_codes(dataset.meta))
+    powiat = gminy.union_all()
     before = {siren["nr_ref"]: siren for siren in dataset.sirens}
-    dataset.sirens = _sirens(_inventory(data_root, layers, corrections), powiat.buffer(BUFFER_M), powiat)
+    dataset.sirens = _rename_by_place(
+        _sirens(_inventory(data_root, layers, corrections), powiat.buffer(BUFFER_M), powiat), gminy
+    )
     after = {siren["nr_ref"]: siren for siren in dataset.sirens}
     listed = [s for s in dataset.meta["sources"] if not s.startswith(CORRECTIONS_NOTE)]
     place = next((i + 1 for i, s in enumerate(listed) if s.startswith("Syreny:")), 0)
