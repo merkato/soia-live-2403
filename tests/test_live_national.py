@@ -215,6 +215,26 @@ def test_placement_api_adds_what_it_promises(tmp_path):
         assert client.post("/api/areas/9999/placement", json={"mode": "all", "count": 31}).status_code == 422
 
 
+def test_cost_curves_match_whole_lists_in_both_models(tmp_path):
+    from soia.live import report
+
+    save_dataset(dataset(), tmp_path / "data")
+    with TestClient(create_app(tmp_path / "data", tmp_path / "state")) as client:
+        client.get("/api/areas/9999/config")
+        engine = client.app.state.areas.get("9999")
+        made = report._Report(engine, [], "", 65, 600, 5, True)
+        terrain, v10 = made._new_curves()
+        assert terrain["sizes"] == v10["sizes"] and terrain["sizes"]["D"] == terrain["sizes"]["V"] == 1
+        found = engine.place([], "v13", 600, 30, True)["proposals"]
+        whole = engine.evaluate(report._as_additions(engine, [], found)).summary
+        before = made.now.summary
+        for curve, now, after in ((terrain, before["population"][0], whole["population"][0]),
+                                  (v10, before["v10_bdot"], whole["v10_bdot"])):
+            [listed] = [o for o in curve["others"] if o["letter"] == "V"]
+            assert sum(listed["gains"]) == pytest.approx(after["ge65"] - now["ge65"], abs=1) and listed["gains"]
+        made._list_table(terrain, v10)
+
+
 def test_dataset_without_models_still_works(tmp_path):
     save_dataset(dataset(models=False), tmp_path / "data")
     (tmp_path / "data/sites.json").unlink()   # zestaw sprzed tej wersji

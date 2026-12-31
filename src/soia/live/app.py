@@ -31,6 +31,15 @@ from soia.inventory import InventoryUpdateError, read_updates
 from .accounts import AccountError, Accounts, TooManyAttempts, User
 from .areas import CODE, Areas, area_label
 from .engine import NEW_KIND, Engine
+from .measurements import (
+    Measurement,
+    MeasurementStore,
+    check,
+    compare,
+    read_table,
+    summarise,
+    write_table,
+)
 from .noise import CLASSES as NOISE_CLASSES
 from .noise import MAX_DB, MIN_DB
 from .report import build_report
@@ -241,6 +250,7 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.areas = Areas(areas_dir or data_dir, max_loaded)
         app.state.store = ScenarioStore(state_dir / "scenarios.sqlite")
+        app.state.measurements = MeasurementStore(state_dir / "scenarios.sqlite")
         app.state.accounts = Accounts(state_dir / "accounts.sqlite") if login_required else None
         if not login_required:
             if not app.state.areas.single:
@@ -399,14 +409,17 @@ def create_app(
     def place(engine: AreaEngine, body: PlacementQuery) -> dict:
         return engine.place(body.rows(), body.mode, body.moc_w, body.count, body.masts)
 
+    def compared(area: str, engine: Engine) -> list[dict]:
+        return [compare(engine, item) for item in app.state.measurements.list(area)]
+
     @api.post("/report")
-    def report(engine: AreaEngine, body: ReportQuery) -> Response:
+    def report(area: str, engine: AreaEngine, body: ReportQuery) -> Response:
         # Raport trzyma w pamięci kilka map naraz, więc powstaje jeden na raz.
         with report_lock:
             pdf = build_report(
                 engine, body.rows(), name=body.name, threshold=body.threshold,
                 power=body.moc_w, count=body.count, masts=body.masts,
-                background=body.background,
+                background=body.background, measurements=compared(area, engine),
             )
         return Response(pdf, media_type="application/pdf")
 
@@ -500,6 +513,63 @@ def create_app(
         return {key: found[key] for key in ("id", "name", "created", "operations", "background")} | {
             "editable": may_change(user, found["author"])
         }
+
+    # -- pomiary ------------------------------------------------------------------------
+
+    @api.get("/measurements")
+    def measurements(area: str, engine: AreaEngine, user: CurrentUser) -> dict:
+        names = {u["login"]: u["name"] for u in app.state.accounts.list()} if user else {}
+        items = compared(area, engine)
+        return {
+            "items": [{**item, "author": names.get(item["author"], item["author"]),
+                       "editable": may_change(user, item["author"])} for item in items],
+            "summary": summarise(items),
+        }
+
+    @api.post("/measurements", status_code=201)
+    def add_measurement(area: str, engine: AreaEngine, user: CurrentUser, body: Measurement) -> dict:
+        check(engine, body)
+        added = app.state.measurements.add(area, user.login if user else "", [body])
+        if not added:
+            raise HTTPException(409, "Taki pomiar jest już zapisany")
+        return {"id": added[0]}
+
+    def own_measurement(area: str, identifier: str, user: User | None) -> None:
+        author = app.state.measurements.author(area, identifier)
+        if author is None:
+            raise HTTPException(404, "Nie ma takiego pomiaru")
+        if not may_change(user, author):
+            raise HTTPException(403, "Ten pomiar może zmienić tylko jego autor lub administrator")
+
+    @api.put("/measurements/{identifier}")
+    def replace_measurement(area: str, engine: AreaEngine, user: CurrentUser, identifier: str,
+                            body: Measurement) -> dict:
+        own_measurement(area, identifier, user)
+        check(engine, body)
+        if not app.state.measurements.replace(area, identifier, body):
+            raise HTTPException(404, "Nie ma takiego pomiaru")
+        return {"id": identifier}
+
+    @api.delete("/measurements/{identifier}", status_code=204)
+    def delete_measurement(area: str, user: CurrentUser, identifier: str) -> None:
+        own_measurement(area, identifier, user)
+        app.state.measurements.delete(area, identifier)
+
+    @api.get("/measurements.csv")
+    def export_measurements(area: str, engine: AreaEngine) -> Response:
+        return Response(write_table(compared(area, engine)), media_type="text/csv; charset=utf-8")
+
+    @api.post("/measurements/import")
+    async def import_measurements(area: str, engine: AreaEngine, user: CurrentUser,
+                                  request: Request) -> dict:
+        items = read_table(await request.body())
+        for number, item in enumerate(items, 1):
+            try:
+                check(engine, item)
+            except InventoryUpdateError as error:
+                raise InventoryUpdateError(f"Pomiar {number}: {error}") from error
+        added = app.state.measurements.add(area, user.login if user else "", items)
+        return {"added": len(added), "skipped": len(items) - len(added)}
 
     app.include_router(api)
 

@@ -107,6 +107,29 @@ Zestaw `2403` ma już potrzebne dane. Po ponownym `soia live prepare` dodaj je p
 docker compose -f deploy/local.yml run --rm app noise
 ```
 
+## Pomiary w terenie
+
+Sekcja „Pomiary” porównuje zmierzoną głośność syren z modelem. Punkt wskazuje się na mapie albo
+przyciskiem **Użyj mojego położenia** (w telefonie działa tylko pod adresem z HTTPS).
+
+Przy pomiarze:
+
+- mikrofon ustaw 1,5 m nad ziemią i odczytaj poziom równoważny LAeq w dB(A) w czasie emisji, np. przez 30 s;
+- hałas tła zmierz w tym samym miejscu tuż przed uruchomieniem syreny. Program odejmie go od
+  wyniku, a gdy różnica jest mniejsza niż 3 dB, pominie pomiar w porównaniu;
+- wskaż syrenę, która działała, albo „wszystkie naraz” przy próbie ogólnej;
+- dla jednej syreny wybierz miejsca w odległości 25, 50, 75 i 100% jej zasięgu, w różnych kierunkach.
+  Zapisz też wiatr, temperaturę i wilgotność (zalecenia CNBOP-PIB z 2026 r.).
+
+**Pomiar − model** ze znakiem minus oznacza, że model zawyża. Liczba na znaczniku to różnica w dB:
+czerwona, gdy model zawyża o ponad 3 dB, niebieska, gdy zaniża. Porównanie zawsze używa syren
+z ewidencji, więc zmiany w scenariuszu go nie zmieniają. Pomiary nie korygują modelu samoczynnie.
+
+Pomiary widzą wszyscy użytkownicy obszaru, a zmienić lub usunąć może je autor albo administrator.
+Leżą w tej samej bazie co analizy. **Import CSV** czyta plik o takich kolumnach jak eksport; wymagane są
+`siren` (`*` to wszystkie syreny), `measured_at` (`2027-01-15T12:00`), `lat`, `lon` i `level_db`.
+Pomiary już zapisane są przy imporcie pomijane.
+
 ## Zapisywanie analiz
 
 Sekcja „Zapisane analizy” przechowuje dodane, wyłączone i zmienione syreny pod własną nazwą.
@@ -132,10 +155,12 @@ Przycisk **Pobierz raport PDF** tworzy raport z bieżącego scenariusza, także 
 - warianty rozbudowy: scenariusz z propozycjami V13 (opublikowanymi i policzonymi na BDOT10k)
   oraz z doborem dla wszystkich mieszkańców;
 - słyszalność ponad hałasem tła i zasięg głosu z syren cyfrowych, z mapami i przyjętymi poziomami;
+- pomiary w terenie, jeśli są: średnią różnicę, wykres, tabelę i mapę punktów;
 - mapę pokrycia, mapę zmian, mapy V10 i mapę skutków każdej listy propozycji;
 - liczbę syren i sposób montażu w gminach (na budynku lub poza nim, oszacowane z BDOT10k);
 - szacunkowe koszty scenariusza i wariantów, także według gmin;
-- krzywe Pareto: koszt narastająco i liczba mieszkańców, osobno dla nowych syren i dla osprzętu GSM;
+- krzywe Pareto: koszt narastająco i liczba mieszkańców. Dla nowych syren trzy listy (dobór i obie V13),
+  z efektem według modelu terenowego i według V10; osobno osprzęt GSM;
 - listę zmian, syren w obszarze, ograniczenia i źródła.
 
 Koszty używają stawek z „Analizy kierunkowej SOiA” KG PSP: 40 000 zł za nową syrenę i 5 000 zł

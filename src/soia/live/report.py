@@ -37,6 +37,7 @@ from shapely.geometry import shape
 
 from . import national, noise, placement
 from .engine import THRESHOLDS, Engine, Result, is_digital
+from .measurements import ALL_SIRENS, FEW, summarise
 
 FONTS = (
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -62,10 +63,13 @@ MARKERS = {
     "active": ("#17202b", "syrena"), "outside": ("#7b8591", "syrena poza obszarem"),
     "edited": ("#e08a00", "syrena zmieniona"), "added": ("#0a7d0a", "syrena dodana"),
     "off": ("#ffffff", "syrena wyłączona"), "proposal": ("#ffffff", "propozycja (numer z tabeli)"),
+    "measured": ("#fff3c4", "punkt pomiaru (numer z tabeli)"),
 }
 # Stawki z „Analizy kierunkowej SOiA” KG PSP i MSWiA, wersja 2 z 10 maja 2026 r.
 NEW_SIREN_PLN, GSM_PLN, GSM_MAX_PLN = 40_000, 5_000, 10_000
 STAGES = (0.5, 0.8, 0.95, 1.0)     # etapy krzywej koszt i efekt, część możliwego efektu
+# Kolory list na wykresie kosztów; pary rozróżnialne także przy zaburzeniach widzenia barw.
+LIST_COLORS = {"D": "#257de0", "N": "#f47230", "V": "#00b894"}
 NO_BUILDING = ("maszt wolnostojący", "punkt w luce, brak budynku")
 SITE_NAMES = {
     "school": "szkoła", "kindergarten": "przedszkole", "office": "biuro lub urząd",
@@ -184,10 +188,11 @@ class _Map(Flowable):
         c = self.canv
         c.setFillColor(colors.HexColor(MARKERS[state][0]))
         c.setLineWidth(0.7)
-        c.setStrokeColor({"off": colors.HexColor("#c0392b"), "proposal": colors.HexColor("#0a7d0a")}
+        c.setStrokeColor({"off": colors.HexColor("#c0392b"), "proposal": colors.HexColor("#0a7d0a"),
+                          "measured": colors.HexColor("#8a5a00")}
                          .get(state, colors.white))
         radius = size * 0.32
-        if state == "proposal":
+        if state in ("proposal", "measured"):
             font = max(6.0, size * 0.85)
             half = max(3.5, pdfmetrics.stringWidth(label, self.atlas.bold, font) / 2 + 1.5)
             c.rect(x - half, y - font * 0.6, 2 * half, font * 1.2, fill=1)
@@ -368,20 +373,23 @@ class _Curve(Flowable):
         super().__init__()
         self.report, self.curve = report, curve
         self.width, self.height = report.width, height
-        # Jedna krzywa bez punktów porównawczych nie potrzebuje legendy.
-        self.top = 32 if curve["points"] else 18
+        # Jedna krzywa nie potrzebuje legendy.
+        self.top = 32 if curve["others"] else 18
 
     def wrap(self, *_: float) -> tuple[float, float]:
         return self.width, self.height
 
     def draw(self) -> None:
         c, curve, regular = self.canv, self.curve, self.report.regular
-        price, total = curve["price"], [0.0, *np.cumsum(curve["gains"])]
-        # Ostatni procent efektu to długi płaski ogon, który tylko ścisnąłby początek krzywej.
-        shown = _stages(curve["gains"], (0.99,))[0][1]
-        points = curve["points"]
-        x_max = max([shown * price, *(p["cost"] for p in points)]) * 1.02
-        y_max = max([total[-1], *(p["gain"] for p in points)]) * 1.06
+        price, others = curve["price"], [o for o in curve["others"] if sum(o["gains"]) > 0]
+
+        def line_of(gains: list[float]) -> list[float]:
+            # Ostatni procent efektu to długi płaski ogon, który tylko ścisnąłby początek krzywej.
+            return [0.0, *np.cumsum(gains)][:_stages(gains, (0.99,))[0][1] + 1]
+        total = line_of(curve["gains"])
+        shown, lines = len(total) - 1, [line_of(o["gains"]) for o in others]
+        x_max = max(len(values) - 1 for values in (total, *lines)) * price * 1.02
+        y_max = max(values[-1] for values in (total, *lines)) * 1.07
         w, h = self.width - self.LEFT - 8, self.height - self.BOTTOM - self.top
 
         def at(cost: float, people: float) -> tuple[float, float]:
@@ -403,20 +411,22 @@ class _Curve(Flowable):
         c.drawRightString(self.LEFT + w, 6, "koszt narastająco, tys. zł")
         c.drawString(0, self.height - self.top + 9, curve["axis"])
 
-        path = c.beginPath()
-        path.moveTo(*at(0, 0))
-        for n in range(1, shown + 1):
-            path.lineTo(*at(n * price, total[n]))
-        c.setStrokeColor(colors.HexColor(COVERAGE[3][0]))
-        c.setLineWidth(2)
-        c.setLineJoin(1)
-        c.drawPath(path, stroke=1, fill=0)
+        main = LIST_COLORS["D"]
+        for values, color in ((total, main), *((v, LIST_COLORS[o["letter"]]) for v, o in zip(lines, others))):
+            path = c.beginPath()
+            path.moveTo(*at(0, 0))
+            for n, value in enumerate(values[1:], 1):
+                path.lineTo(*at(n * price, value))
+            c.setStrokeColor(colors.HexColor(color))
+            c.setLineWidth(2)
+            c.setLineJoin(1)
+            c.drawPath(path, stroke=1, fill=0)
 
         for part, n in _stages(curve["gains"]):
             if n > shown:
                 continue
             x, y = at(n * price, total[n])
-            self._mark(x, y, "", COVERAGE[3][0])
+            self._mark(x, y, "", main)
             c.setFillColor(INK)
             c.setFont(regular, 7.5)
             text = f"{part:.0%} efektu: {_number(n)} szt., {_money(n * price)}"
@@ -427,27 +437,85 @@ class _Curve(Flowable):
             c.rect(tx - 1, ty - 2, wide + 2, 9, stroke=0, fill=1)
             c.setFillColor(INK)
             c.drawString(tx, ty, text)
-        for p in points:
-            self._mark(*at(p["cost"], p["gain"]), p["letter"])
+        for values, other in zip(lines, others):
+            self._mark(*at((len(values) - 1) * price, values[-1]), other["letter"], LIST_COLORS[other["letter"]])
 
         x, y = 0.0, self.height - 8
-        for letter, label in (("", curve["name"]), *((p["letter"], p["name"]) for p in points)) if points else ():
-            self._mark(x + 5, y + 2.5, letter, None if letter else COVERAGE[3][0])
+        for letter, label in (("", curve["name"]), *((o["letter"], o["name"]) for o in others)) if others else ():
+            self._mark(x + 5, y + 2.5, letter, LIST_COLORS[letter or "D"])
             c.setFillColor(INK)
             c.setFont(regular, 7.5)
             c.drawString(x + 14, y, label)
             x += 30 + pdfmetrics.stringWidth(label, regular, 7.5)
 
-    def _mark(self, x: float, y: float, letter: str, fill: str | None = None) -> None:
+    def _mark(self, x: float, y: float, letter: str, color: str) -> None:
+        """Koło na krzywej głównej albo litera w kole na końcu krzywej porównywanej listy."""
         c = self.canv
-        c.setLineWidth(1)
-        c.setStrokeColor(colors.white if fill else INK)
-        c.setFillColor(colors.HexColor(fill) if fill else colors.white)
-        c.circle(x, y, 4 if fill else 5.5, stroke=1, fill=1)
+        c.setLineWidth(1.6 if letter else 1)
+        c.setStrokeColor(colors.HexColor(color) if letter else colors.white)
+        c.setFillColor(colors.white if letter else colors.HexColor(color))
+        c.circle(x, y, 5.5 if letter else 4, stroke=1, fill=1)
         if letter:
             c.setFillColor(INK)
             c.setFont(self.report.bold, 6.5)
             c.drawCentredString(x, y - 2.3, letter)
+
+
+class _Scatter(Flowable):
+    """Pomiar wobec modelu; punkty na przekątnej oznaczają pełną zgodność."""
+
+    def __init__(self, report: _Report, items: list[dict[str, Any]], size: float):
+        super().__init__()
+        self.report, self.items, self.size = report, items, size
+        self.width, self.height = report.width, size + 34
+
+    def wrap(self, *_: float) -> tuple[float, float]:
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c, font, size = self.canv, self.report.regular, self.size
+        left, bottom = 34, 26
+        values = [v for i in self.items for v in (i["model_db"], i["corrected_db"])]
+        low, high = 5 * np.floor(min(values) / 5 - 0.4), 5 * np.ceil(max(values) / 5 + 0.4)
+        step = 5 if high - low <= 45 else 10
+
+        def at(model: float, measured: float) -> tuple[float, float]:
+            return (left + (model - low) / (high - low) * size, bottom + (measured - low) / (high - low) * size)
+        c.setFont(font, 7)
+        c.setLineWidth(0.4)
+        for value in np.arange(low, high + 1, step):
+            x, y = at(value, value)
+            c.setStrokeColor(LINE)
+            c.line(left, y, left + size, y)
+            c.line(x, bottom, x, bottom + size)
+            c.setFillColor(MUTED)
+            c.drawRightString(left - 4, y - 2.5, _number(value))
+            c.drawCentredString(x, bottom - 10, _number(value))
+        c.setStrokeColor(INK)
+        c.setLineWidth(1)
+        c.line(*at(low, low), *at(high, high))
+        c.setDash(3, 3)
+        c.setLineWidth(0.6)
+        for shift in (-5, 5):
+            c.line(*at(low + max(0, -shift), low + max(0, shift)), *at(high - max(0, shift), high + min(0, shift)))
+        c.setDash()
+        c.setFillColor(MUTED)
+        c.drawString(left, bottom - 21, "model, dB(A)")
+        c.drawString(0, bottom + size + 4, "pomiar bez hałasu tła, dB(A)")
+        for item in self.items:
+            x, y = at(item["model_db"], item["corrected_db"])
+            c.setStrokeColor(colors.white if item["kind"] == "sygnał" else INK)
+            c.setFillColor(colors.HexColor(COVERAGE[3][0]) if item["kind"] == "sygnał" else colors.white)
+            c.setLineWidth(1)
+            c.circle(x, y, 3.6, stroke=1, fill=1)
+        c.setFont(font, 7.5)
+        c.setFillColor(INK)
+        notes = ["Linia ciągła: pomiar równy modelowi.", "Linie przerywane: różnica 5 dB.",
+                 "Punkty pod linią: model zawyża.", "Punkty nad linią: model zaniża."]
+        if any(i["kind"] == "głos" for i in self.items):
+            notes.append("Koła wypełnione: sygnał, puste: głos.")
+        for n, note in enumerate(notes):
+            c.drawString(left + size + 18, bottom + size - 10 - 13 * n, note)
 
 
 def _places(items: list[dict]) -> dict[tuple[float, float], dict]:
@@ -462,7 +530,9 @@ def _places(items: list[dict]) -> dict[tuple[float, float], dict]:
 
 class _Report:
     def __init__(self, engine: Engine, operations: list[dict], name: str, threshold: int,
-                 power: int, count: int, masts: bool, background: list[float] | None = None):
+                 power: int, count: int, masts: bool, background: list[float] | None = None,
+                 measurements: list[dict[str, Any]] | None = None):
+        self.measurements = measurements or []
         self.engine, self.operations, self.name, self.t = engine, operations, name, threshold
         self.base, self.now = engine.baseline, engine.evaluate(operations)
         self.changed = bool(operations)
@@ -773,6 +843,77 @@ class _Report:
                              self._markers(only=digital), 0.47))
         return out
 
+    def measured(self) -> list:
+        """Pomiary w terenie wobec modelu; rozdział jest tylko wtedy, gdy są pomiary."""
+        items = self.measurements
+        if not items:
+            return []
+        stats = summarise(items)
+        out = [
+            PageBreak(), Paragraph("Pomiary i porównanie z modelem", self.h1),
+            Paragraph("Różnica to pomiar minus model: wartość ujemna oznacza, że model zawyża. Porównanie "
+                      "dotyczy syren z ewidencji, bez zmian ze scenariusza. Gdy zmierzono hałas tła, jest on "
+                      "odjęty od wyniku; pomiary mniej niż 3 dB powyżej tła nie są porównywane.", self.text),
+        ]
+        rows = []
+        for label, own in (("Sygnał alarmowy", stats["signal"]), ("Komunikat głosowy", stats["voice"])):
+            if own["total"]:
+                every = own["all"]
+                rows.append([label, _number(own["total"]), _number(every["count"]) if every else "0",
+                             self._decibels(every["mean"]) if every else "–",
+                             f"±{_number(every['spread'], 1)} dB" if every and every["spread"] is not None else "–",
+                             f"{every['within5']} z {every['count']}" if every else "–"])
+        out.append(self._table(["Rodzaj", "Pomiary", "Porównane", "Średnia różnica", "Rozrzut",
+                                "Różnica do 5 dB"], rows, [3, 1.4, 1.5, 2, 1.6, 2]))
+        few = [name for name, own in (("sygnału", stats["signal"]), ("głosu", stats["voice"]))
+               if own["total"] and (own["all"] or {"count": 0})["count"] < FEW]
+        if few:
+            out.append(Paragraph(f"Dla {' i '.join(few)} jest mniej niż {FEW} porównanych pomiarów, a to za mało, "
+                                 "by oceniać model.", self.small))
+        used = [i for i in items if i["status"] == "ok"]
+        if used:
+            out.append(KeepTogether([Spacer(1, 8), _Scatter(self, used, 190)]))
+        groups = [[escape(g["name"]), _number(g["count"]), self._decibels(g["mean"]),
+                   "–" if g["spread"] is None else f"±{_number(g['spread'], 1)} dB"]
+                  for g in (*stats["distance"], *stats["surroundings"])]
+        if groups:
+            out += [Paragraph("Sygnał według odległości od syreny i rodzaju terenu", self.h2),
+                    self._table(["Grupa", "Pomiary", "Średnia różnica", "Rozrzut"], groups, [4.6, 1.4, 2, 1.6])]
+        reasons = {"near_background": "za blisko tła", "below_model": "poza zasięgiem modelu",
+                   "no_siren": "brak syreny w ewidencji", "outside": "poza obszarem"}
+
+        def level(value: float | None) -> str:
+            return "–" if value is None else _number(value, 1)
+        rows = [[
+            f"P{n}", escape(item["point"] or item["gmina"] or "–"),
+            "wszystkie" if item["siren"] == ALL_SIRENS else escape(item["siren"]), escape(item["kind"]),
+            item["measured_at"].replace("T", " "),
+            "–" if item["distance_m"] is None else _number(item["distance_m"]), level(item["level_db"]),
+            level(item["background_db"]), level(item["model_db"]),
+            self._decibels(item["difference_db"]) if item["status"] == "ok" else reasons[item["status"]],
+        ] for n, item in enumerate(items, 1)]
+        out += [
+            Paragraph("Punkty pomiarowe", self.h2),
+            self._table(["Nr", "Punkt", "Syrena", "Rodzaj", "Czas", "Odl. [m]", "Pomiar", "Tło", "Model",
+                         "Różnica"], rows, [0.8, 1.6, 3.05, 1.25, 2.4, 1, 1.35, 0.95, 1.15, 1.5], left=5),
+            Paragraph("Poziomy w dB(A). „Pomiar” to odczyt razem z hałasem tła.", self.small),
+        ]
+        spots = []
+        for n, item in enumerate(items, 1):
+            if item["status"] != "outside":
+                spots.append((*self.engine.project(item["lon"], item["lat"]), "measured", str(n)))
+        sirens = [m for m in self._markers() if m[2] in ("active", "outside")]
+        base = {t: self.base.best >= self.engine.codes[t] for t in THRESHOLDS}
+        out.append(KeepTogether([Spacer(1, 6), self._map(
+            _coverage_classes(self.engine, base), COVERAGE, "Punkty pomiarowe na tle modelu, stan z ewidencji",
+            [*sirens, *spots], 0.6)]))
+        return out
+
+    @staticmethod
+    def _decibels(value: float) -> str:
+        sign = "+" if value > 0 else "−" if value < 0 else ""
+        return f"{sign}{_number(abs(value), 1)} dB"
+
     def proposals(self) -> list:
         engine, t = self.engine, self.t
         out = [PageBreak(), Paragraph("Propozycje lokalizacji", self.h1),
@@ -946,21 +1087,77 @@ class _Report:
 
     # -- koszt i efekt ------------------------------------------------------------------------
 
-    def _new_curve(self) -> dict[str, Any] | None:
-        """Kolejne nowe syreny z doboru dla wszystkich, aż następna nie obejmie ani jednej osoby."""
+    def _new_curves(self) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Koszt i efekt trzech pełnych list, z efektem według modelu terenowego i według V10."""
         engine = self.engine
-        if engine.data.v10_loss is None or engine.data.risk is None:
+        data = engine.data
+        if data.v10_loss is None or data.risk is None:
             return None
-        found = engine.place(self.operations, "all", self.power, len(engine.data.gmina.ravel()), self.masts)
-        now = self.now.summary["population"][0]["ge65"]
-        return {
-            "name": "Dobór dla wszystkich", "price": NEW_SIREN_PLN, "axis": "nowi mieszkańcy w zasięgu 65 dB(A)",
-            "gains": [item["new_population"] for item in found["proposals"]], "start": now,
-            "points": [{
-                "letter": v["letter"], "name": v["name"], "cost": NEW_SIREN_PLN * len(_places(v["proposals"])),
-                "gain": v["result"].summary["population"][0]["ge65"] - now,
-            } for v in self.variants if v["letter"] != "D" and v["result"] is not None],
-        }
+        everything = len(data.gmina.ravel())
+        found = engine.place(self.operations, "all", self.power, everything, self.masts)["proposals"]
+        v13 = engine.place(self.operations, "v13", self.power, everything, self.masts)["proposals"]
+
+        def places(proposals: list[dict]) -> list[dict]:
+            allowed = {op["nr_ref"] for op in _as_additions(engine, self.operations, proposals)}
+            return list(_places([item for item in proposals if item["nr_ref"] in allowed]).values())
+        lists = {"D": found, "N": places(data.proposals), "V": places(v13)}
+        names = {"N": "Analiza krajowa V13", "V": "Metoda V13 na BDOT10k"}
+        population = np.where(engine.mask, data.population, 0).astype(np.float64)
+        inhabited = population > 0
+        index = np.full(population.shape, -1, np.int32)
+        index[inhabited] = np.arange(int(inhabited.sum()), dtype=np.int32)
+
+        def terrain(item: dict) -> np.ndarray:
+            x, y = engine.project(item["lon"], item["lat"])
+            return engine._covered_people(x, y, item["moc_w"], index)
+        # V10 ma jeden poziom na komórkę 100 m, więc wystarczy ludność zsumowana w tych komórkach.
+        coarse = national._blocks(data.grid, population).sum(axis=(1, 3))
+        step = int(national.V10_CELL_M / data.grid.cell)
+        loss = data.v10_loss[::step, ::step] / 10.0
+
+        def v10(item: dict) -> np.ndarray:
+            source = (*engine.project(item["lon"], item["lat"]), item["moc_w"])
+            levels = national.v10_levels(data.grid, loss, [source], THRESHOLDS[0])
+            return np.flatnonzero((levels >= THRESHOLDS[0]) & (coarse > 0))
+
+        def curve(reach: Any, left: np.ndarray, start: float, axis: str, known: dict[str, list]) -> dict[str, Any]:
+            gains = {letter: known[letter] if letter in known else
+                     [gain for _, gain in placement.choose([reach(i) for i in items], left, len(items))]
+                     for letter, items in lists.items()}
+            return {"name": "Dobór dla wszystkich", "price": NEW_SIREN_PLN, "axis": axis, "start": start,
+                    "gains": gains["D"], "sizes": {k: len(v) for k, v in lists.items()},
+                    "others": [{"letter": k, "name": names[k], "gains": gains[k]} for k in names]}
+        uncovered = np.where(self.now.best >= engine.codes[THRESHOLDS[0]], 0, population)[inhabited]
+        outside = np.where(engine.v10_levels(self.now.key, self.now.active) >= THRESHOLDS[0], 0, coarse).ravel()
+        return (
+            curve(terrain, uncovered, self.now.summary["population"][0]["ge65"],
+                  "nowi mieszkańcy w zasięgu 65 dB(A) według modelu terenowego",
+                  {"D": [item["new_population"] for item in found]}),
+            curve(v10, outside, self.now.summary["v10_bdot"]["ge65"],
+                  "nowi mieszkańcy w zasięgu 65 dB(A) według V10 z BDOT10k", {}),
+        )
+
+    def _list_table(self, terrain: dict[str, Any], v10: dict[str, Any]) -> Table:
+        """Całe listy obok siebie i dobór ograniczony do tej samej liczby syren."""
+        def series(curve: dict[str, Any]) -> dict[str, tuple[str, list[float]]]:
+            return {"D": (curve["name"], curve["gains"]),
+                    **{o["letter"]: (o["name"], o["gains"]) for o in curve["others"]}}
+        ours, theirs, rows = series(terrain), series(v10), []
+        for letter in ("N", "V", "D"):
+            size = terrain["sizes"][letter]
+            if not size:
+                continue
+            gain, other = sum(ours[letter][1]), sum(theirs[letter][1])
+            rows.append([
+                ours[letter][0], _number(size), _money(size * NEW_SIREN_PLN), _number(gain), _number(other),
+                _money(size * NEW_SIREN_PLN / gain) if gain else "–",
+                _money(size * NEW_SIREN_PLN / other) if other else "–",
+                "–" if letter == "D" else _number(sum(ours["D"][1][:size])),
+            ])
+        return self._table(["Cała lista", "Miejsca", "Koszt", "Nowe osoby, model terenowy", "Nowe osoby, V10",
+                            "Koszt na osobę, terenowy", "Koszt na osobę, V10",
+                            "Dobór przy tej liczbie syren, terenowy"],
+                           rows, [2.6, 1.2, 1.9, 1.7, 1.5, 1.7, 1.6, 2])
 
     def _gsm_curve(self) -> dict[str, Any] | None:
         """Doposażanie działających syren w GSM, od obejmującej najwięcej osób bez takiej syreny."""
@@ -984,7 +1181,7 @@ class _Report:
                 left[cells(siren)] = 0
         chosen = placement.choose([cells(s) for s in cost["gsm"]], left, len(cost["gsm"]))
         return {
-            "name": "Integracja syren bez GSM", "price": GSM_PLN, "points": [],
+            "name": "Integracja syren bez GSM", "price": GSM_PLN, "others": [],
             "axis": "dodatkowi mieszkańcy w zasięgu syreny z GSM", "gains": [gain for _, gain in chosen],
             "start": float(population.sum() - left.sum()), "available": len(cost["gsm"]),
         }
@@ -1005,7 +1202,8 @@ class _Report:
                             "Koszt na osobę w tym etapie"], rows, [2, 1.5, 2, 2, 2.2, 2.2])
 
     def pareto(self) -> list:
-        new, gsm = self._new_curve(), self._gsm_curve()
+        both, gsm = self._new_curves(), self._gsm_curve()
+        new = both[0] if both else None
         curves = [curve for curve in (new, gsm) if curve and sum(curve["gains"]) > 0]
         if not curves:
             return []
@@ -1020,12 +1218,28 @@ class _Report:
                 Paragraph("Nowe syreny", self.h2),
                 Paragraph(f"80% możliwego efektu daje pierwsze <b>{n}</b> z {len(new['gains'])} miejsc, za "
                           f"<b>{_money(n * NEW_SIREN_PLN)}</b>.", self.text),
-                _Curve(self, new, 192), self._stage_table(new, "Nowe syreny", "Zasięg w obszarze"),
-                Paragraph(f"Model terenowy, próg 65 dB(A), każda nowa syrena {_number(self.power)} W za "
+                _Curve(self, new, 185), self._stage_table(new, "Nowe syreny", "Zasięg w obszarze"),
+                Paragraph(f"Efekt i etapy dotyczą doboru dla wszystkich: syreny {_number(self.power)} W po "
                           f"{_money(NEW_SIREN_PLN)}. Lista kończy się, gdy następne miejsce nie obejmie już ani jednej "
-                          "nowej osoby. Litery oznaczają gotowe listy V13, policzone tym samym modelem; V13 wybiera "
-                          "miejsca w strefach powodziowych, więc ma inny cel.", self.small),
+                          "nowej osoby. Litery stoją tam, gdzie lista V13 osiąga 99% swojego efektu w tym samym modelu "
+                          "terenowym, z mocami z tabeli krajowej.", self.small),
             ]
+            v10 = both[1]
+            if sum(v10["gains"]) > 0:
+                out.append(KeepTogether([
+                    Paragraph("Te same miejsca według modelu V10", self.h2), _Curve(self, v10, 170),
+                    Paragraph("Metoda V13 szuka luk właśnie według V10, dlatego jej wskazania trzeba ocenić także tym "
+                              "modelem. Miejsca są te same co wyżej, ale ułożone od najlepszego według V10. Dobór dla "
+                              "wszystkich wybiera miejsca modelem terenowym, więc tutaj nie jest najlepszy możliwy.",
+                              self.small),
+                ]))
+            out.append(KeepTogether([
+                Paragraph("Porównanie list", self.h2), self._list_table(*both),
+                Paragraph("V13 szuka miejsc tylko w strefach powodziowych, więc obejmuje mniej osób za tę samą kwotę. To "
+                          "inny cel, a nie błąd metody. „Dobór przy tej liczbie syren” to efekt tylu pierwszych miejsc "
+                          "z doboru, ile ma dana lista. Tu V13 na BDOT10k ma wszystkie wskazania, a w rozdziale "
+                          "„Propozycje lokalizacji” tyle, ile wybrano w panelu.", self.small),
+            ]))
         if gsm in curves:
             n, count = _stages(gsm["gains"], (0.8,))[0][1], len(gsm["gains"])
             rest = gsm["available"] - count
@@ -1115,6 +1329,7 @@ class _Report:
 
     def build(self) -> bytes:
         story = [*self.summary(), KeepTogether(self.gminy()), *self.changes(), *self.maps(), *self.hearing(),
+                 *self.measured(),
                  *self.proposals(), *self.mounting(), *self.costs(), *self.pareto(), *self.sirens(), *self.method()]
         buffer = io.BytesIO()
         SimpleDocTemplate(
@@ -1126,5 +1341,7 @@ class _Report:
 
 def build_report(engine: Engine, operations: list[dict[str, Any]], *, name: str = "", threshold: int = 65,
                  power: int = 900, count: int = 5, masts: bool = True,
-                 background: list[float] | None = None) -> bytes:
-    return _Report(engine, operations, name, threshold, power, count, masts, background).build()
+                 background: list[float] | None = None,
+                 measurements: list[dict[str, Any]] | None = None) -> bytes:
+    return _Report(engine, operations, name, threshold, power, count, masts, background,
+                   measurements).build()

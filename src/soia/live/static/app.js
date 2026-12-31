@@ -36,7 +36,7 @@ async function api(path, options = {}) {
     let detail = `Błąd ${response.status}`;
     try {
       const body = await response.json();
-      detail = typeof body.detail === "string" ? body.detail : "Niepoprawne dane: sprawdź moc, wysokość i położenie";
+      detail = typeof body.detail === "string" ? body.detail : "Niepoprawne dane: sprawdź wpisane wartości i położenie";
     } catch { /* odpowiedź bez JSON */ }
     throw Object.assign(new Error(detail), { status: response.status });
   }
@@ -400,15 +400,22 @@ function filterSirens() {
 }
 
 // -- dodawanie i odczyt punktu ---------------------------------------------------
-function setAdding(on) {
-  adding = on;
-  $("add").setAttribute("aria-pressed", on);
-  $("add").textContent = on ? "Kliknij mapę (Esc przerywa)" : "Wskaż miejsce na mapie";
-  $("map").classList.toggle("adding", on);
+// `adding` to rodzaj wskazywanego miejsca: "siren", "measure" albo false.
+function setAdding(what) {
+  adding = what;
+  for (const [id, own, text] of [["add", "siren", "Wskaż miejsce na mapie"], ["m-add", "measure", "Wskaż punkt pomiaru na mapie"]]) {
+    $(id).setAttribute("aria-pressed", what === own);
+    $(id).textContent = what === own ? "Kliknij mapę (Esc przerywa)" : text;
+  }
+  $("map").classList.toggle("adding", !!what);
 }
 
 async function mapClick({ latlng }) {
   const place = { lat: +latlng.lat.toFixed(6), lon: +latlng.lng.toFixed(6) };
+  if (adding === "measure") {
+    setAdding(false);
+    return openMeasure(place);
+  }
   if (adding) {
     if (!$("new-height").checkValidity()) return toast("Wysokość musi mieścić się w zakresie 3–30 m");
     let n = 1;
@@ -650,6 +657,176 @@ async function openSaved(id) {
   }
 }
 
+// -- pomiary ----------------------------------------------------------------------
+const M_TEXT = ["point", "note"], M_NUMBERS = ["level_db", "background_db", "sti", "wind_ms", "wind_dir", "temperature_c", "humidity"];
+const M_REASON = {
+  near_background: "za blisko tła, bez porównania",
+  below_model: "poza zasięgiem liczonym przez model",
+  no_siren: "syreny nie ma już w ewidencji",
+  outside: "poza obszarem modelu",
+};
+let measures = { items: [], summary: null }, measured = null;   // edytowany punkt: { id?, lat, lon }
+const measureMarkers = [];
+const sdb = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${pf.format(Math.abs(n))} dB`;
+const sirenName = (ref) => (ref === "*" ? "wszystkie syreny naraz" : ref);
+const measureLabel = (item) => item.point || item.gmina || "Punkt";
+// Różnice do 3 dB mieszczą się w zwykłej niepewności, więc nie dostają koloru.
+const measureSide = (item) => (item.difference_db == null || Math.abs(item.difference_db) <= 3 ? "" : item.difference_db < 0 ? "over" : "under");
+
+async function loadMeasures() {
+  try { measures = await (await api(`${base}/measurements`)).json(); }
+  catch (error) { toast(error.message); }
+  drawMeasures();
+}
+
+function measureStats() {
+  const { summary } = measures;
+  if (!summary) return "";
+  const verdict = (s) => (Math.abs(s.mean) < 1 ? "średnio zgodny z pomiarami" : `średnio ${s.mean < 0 ? "zawyża" : "zaniża"} o ${pf.format(Math.abs(s.mean))} dB`);
+  const part = (title, own) => {
+    if (!own.total) return "";
+    if (!own.all) return `<p>${title}: żadnego z ${nf.format(own.total)} pomiarów nie da się porównać z modelem.</p>`;
+    const few = own.all.count < summary.few;
+    return `<p>${title}: ${few ? `średnia różnica <b>${sdb(own.all.mean)}</b>, ale to za mało pomiarów, by oceniać model` : `model <b>${verdict(own.all)}</b>`}.</p><p class="muted">Porównane pomiary: ${nf.format(own.all.count)}${own.skipped ? `, pominięte: ${nf.format(own.skipped)}` : ""}${own.all.spread == null ? "" : `, rozrzut ±${pf.format(own.all.spread)} dB`}. Do 5 dB różnicy: ${nf.format(own.all.within5)}.</p>`;
+  };
+  const rows = [...summary.distance, ...summary.surroundings].map((r) => `<tr><td>${esc(r.name)}</td><td>${nf.format(r.count)}</td><td>${sdb(r.mean)}</td></tr>`).join("");
+  return part("Sygnał", summary.signal) + part("Głos", summary.voice)
+    + (rows ? `<details><summary>Różnice według odległości i terenu</summary><table><thead><tr><th>Grupa</th><th>Pomiary</th><th>Pomiar − model</th></tr></thead><tbody>${rows}</tbody></table></details>` : "");
+}
+
+function drawMeasures() {
+  const { items } = measures;
+  $("m-count").textContent = items.length ? `(${items.length})` : "";
+  $("m-summary").innerHTML = measureStats();
+  $("m-export").disabled = !items.length;
+  const list = $("m-list");
+  list.replaceChildren();
+  for (const marker of measureMarkers.splice(0)) marker.remove();
+  for (const item of items) {
+    const result = item.difference_db == null ? M_REASON[item.status] : `pomiar − model: ${sdb(item.difference_db)}`;
+    const li = document.createElement("li");
+    li.innerHTML = `<button class="link" title="Pokaż na mapie">${esc(measureLabel(item))}<small>${esc(sirenName(item.siren))}, ${esc(item.kind)}, ${esc(item.measured_at.replace("T", " "))}</small><small>${pf.format(item.level_db)} dB(A), ${result}</small></button>`;
+    let marker;
+    if ($("m-show").checked) {
+      marker = L.marker([item.lat, item.lon], {
+        title: `Pomiar: ${measureLabel(item)}`, zIndexOffset: 500,
+        icon: L.divIcon({ className: `measure ${measureSide(item)}`, iconSize: [34, 20], html: item.difference_db == null ? "–" : `${item.difference_db > 0 ? "+" : item.difference_db < 0 ? "−" : ""}${Math.round(Math.abs(item.difference_db))}` }),
+      }).addTo(map).bindPopup(() => measurePopup(item), { autoPanPaddingTopLeft: [10, 100] });
+      measureMarkers.push(marker);
+    }
+    li.firstChild.onclick = () => { map.setView([item.lat, item.lon], Math.max(map.getZoom(), 14)); marker?.openPopup(); };
+    if (item.editable) {
+      const edit = Object.assign(document.createElement("button"), { className: "link", textContent: "Zmień" });
+      edit.onclick = () => openMeasure(item);
+      const remove = Object.assign(document.createElement("button"), { className: "link", textContent: "Usuń" });
+      remove.onclick = () => removeMeasure(item);
+      li.append(edit, remove);
+    }
+    list.append(li);
+  }
+}
+
+function measurePopup(item) {
+  const row = (name, value) => (value == null || value === "" ? "" : `<tr><td>${name}</td><td>${value}</td></tr>`);
+  const db = (value) => value == null ? null : `${pf.format(value)} dB(A)`;
+  const weather = [item.wind_ms == null ? "" : `wiatr ${pf.format(item.wind_ms)} m/s${item.wind_dir == null ? "" : ` z ${nf.format(item.wind_dir)}°`}`, item.temperature_c == null ? "" : `${pf.format(item.temperature_c)}°C`, item.humidity == null ? "" : `wilgotność ${nf.format(item.humidity)}%`].filter(Boolean).join(", ");
+  return `<div class="popup"><h3>Pomiar: ${esc(measureLabel(item))}</h3>
+    <p>${esc(sirenName(item.siren))}, ${esc(item.kind)}, ${esc(item.measured_at.replace("T", " "))}</p>
+    <table>${row("Zmierzono z syreną", db(item.level_db))}${row("Hałas tła", db(item.background_db))}${row("Sama syrena", item.background_db == null ? null : db(item.corrected_db))}${row("Model", db(item.model_db))}${row("Pomiar − model", item.difference_db == null ? null : `<b>${sdb(item.difference_db)}</b>`)}${row("Odległość", item.distance_m == null ? null : `${nf.format(item.distance_m)} m`)}${row("STI", item.sti == null ? null : String(item.sti).replace(".", ","))}</table>
+    ${item.status === "ok" ? "" : `<p>Bez różnicy: ${M_REASON[item.status]}.</p>`}
+    ${item.margin_db == null ? "" : `<p>${item.margin_db >= 15 ? "Zmierzony poziom spełnia" : "Zmierzony poziom <b>nie spełnia</b>"} warunku tło + 15 dB (różnica ${pf.format(item.margin_db)} dB).</p>`}
+    <p class="muted">${esc([item.surroundings, weather, item.note, item.author].filter(Boolean).join(". "))}</p></div>`;
+}
+
+function openMeasure(item) {
+  measured = { id: item.id, lat: item.lat, lon: item.lon };
+  $("m-form").reset();
+  $("m-title").textContent = item.id ? "Zmiana pomiaru" : "Nowy pomiar";
+  $("m-place").textContent = `Punkt: ${item.lat.toFixed(5)}, ${item.lon.toFixed(5)}${item.accuracy ? `, dokładność ok. ${nf.format(Math.round(item.accuracy))} m` : ""}`;
+  // Lista od najbliższej syreny; wybór jest świadomy, bo od niego zależy porównanie.
+  const away = (siren) => map.distance([item.lat, item.lon], [siren.lat, siren.lon]);
+  const near = [...sirens.values()].map((s) => [away(s), s]).sort((a, b) => a[0] - b[0]).filter(([d], i) => i < 5 || d < 10000);
+  const options = [new Option("wybierz syrenę…", ""), new Option("wszystkie naraz (próba ogólna)", "*"),
+    ...near.map(([d, s]) => new Option(`${pf.format(d / 1000)} km: ${s.nr_ref}, ${sirenKind(s)}, ${nf.format(s.moc_w)} W`, s.nr_ref))];
+  if (item.siren && !options.some((o) => o.value === item.siren)) options.push(new Option(item.siren, item.siren));
+  $("m-siren").replaceChildren(...options);
+  $("m-siren").value = item.siren ?? "";
+  $("m-kind").value = item.kind ?? "sygnał";
+  const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  $("m-measured_at").value = item.measured_at ?? now;
+  for (const name of [...M_TEXT, ...M_NUMBERS]) $(`m-${name}`).value = item[name] ?? "";
+  $("m-form").querySelector("details").open = [...M_TEXT, "sti", "wind_ms", "wind_dir", "temperature_c", "humidity"].some((name) => item[name] != null && item[name] !== "");
+  $("m-form").hidden = false;
+  $("m-form").scrollIntoView({ block: "start" });
+  $("m-siren").focus({ preventScroll: true });
+}
+
+function closeMeasure() {
+  measured = null;
+  $("m-form").hidden = true;
+}
+
+async function saveMeasure(event) {
+  event.preventDefault();
+  const body = { siren: $("m-siren").value, kind: $("m-kind").value, measured_at: $("m-measured_at").value, lat: measured.lat, lon: measured.lon };
+  for (const name of M_TEXT) body[name] = $(`m-${name}`).value.trim();
+  for (const name of M_NUMBERS) body[name] = $(`m-${name}`).value === "" ? null : +$(`m-${name}`).value;
+  const button = $("m-form").querySelector("[type=submit]");
+  button.disabled = true;
+  try {
+    await api(measured.id ? `${base}/measurements/${measured.id}` : `${base}/measurements`,
+      { method: measured.id ? "PUT" : "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    closeMeasure();
+    toast("Pomiar zapisany.");
+    await loadMeasures();
+  } catch (error) { toast(error.message); }
+  button.disabled = false;
+}
+
+async function removeMeasure(item) {
+  if (!confirm(`Usunąć pomiar „${measureLabel(item)}” z ${item.measured_at.replace("T", " ")}? Tego nie można cofnąć.`)) return;
+  try { await api(`${base}/measurements/${item.id}`, { method: "DELETE" }); }
+  catch (error) { if (error.status !== 404) return toast(error.message); }
+  if (measured?.id === item.id) closeMeasure();
+  await loadMeasures();
+}
+
+function measureHere() {
+  if (!navigator.geolocation) return toast("Ta przeglądarka nie podaje położenia");
+  $("m-here").disabled = true;
+  const done = () => { $("m-here").disabled = false; };
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    done();
+    const place = { lat: +coords.latitude.toFixed(6), lon: +coords.longitude.toFixed(6), accuracy: coords.accuracy };
+    map.setView([place.lat, place.lon], 15);
+    openMeasure(place);
+  }, () => { done(); toast("Nie udało się odczytać położenia. Sprawdź zgodę w przeglądarce albo wskaż punkt na mapie."); },
+  { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+}
+
+function startMeasures() {
+  $("m-add").onclick = () => setAdding(adding === "measure" ? false : "measure");
+  $("m-here").onclick = measureHere;
+  $("m-form").onsubmit = saveMeasure;
+  $("m-cancel").onclick = closeMeasure;
+  $("m-show").onchange = drawMeasures;
+  $("m-export").onclick = async () => {
+    try { download(await (await api(`${base}/measurements.csv`)).blob(), `pomiary_syren_${config.teryt}.csv`); }
+    catch (error) { toast(error.message); }
+  };
+  $("m-import").onclick = () => $("m-file").click();
+  $("m-file").onchange = async (event) => {
+    const [file] = event.target.files;
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const { added, skipped } = await (await api(`${base}/measurements/import`, { method: "POST", headers: { "Content-Type": "text/csv" }, body: file })).json();
+      toast(`Dodano pomiary: ${added}${skipped ? `, pominięto już zapisane: ${skipped}` : ""}`);
+      await loadMeasures();
+    } catch (error) { toast(error.message); }
+  };
+}
+
 // -- obszar i konto ---------------------------------------------------------------
 async function logOut() {
   if (config && !mayDiscard()) return;
@@ -739,7 +916,8 @@ async function start() {
   $("place-all").onclick = () => { for (const item of proposals.values()) if (!ops.has(item.nr_ref)) enableProposal(item); refresh(); };
   changeMode();
   $("threshold").onchange = drawStats;
-  $("add").onclick = () => setAdding(!adding);
+  $("add").onclick = () => setAdding(adding === "siren" ? false : "siren");
+  startMeasures();
   $("show-proposals").onchange = drawMarkers;
   $("reset").onclick = () => { ops.clear(); edits.clear(); refresh(); };
   $("save").onclick = () => save(false);
@@ -758,6 +936,6 @@ async function start() {
   // Niezapisane poprawki otwartej analizy mają pierwszeństwo przed wersją z serwera.
   if (id && !(id === analysis?.id && dirty())) await openSaved(id);
   else setAnalysis(analysis);
-  await loadAnalyses();
+  await Promise.all([loadAnalyses(), loadMeasures()]);
 }
 start().catch((error) => { $("subtitle").textContent = `Nie udało się uruchomić: ${error.message}`; });

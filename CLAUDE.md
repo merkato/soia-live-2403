@@ -18,6 +18,7 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
    w 10-kilometrowym buforze zostały WorldCover i OSM. Pokrycie wzrosło przez to z 77,0%
    do 83,3%. Liczba kondygnacji z BDOT10k nie jest używana, dachy mają stałe 8 m.
 3. Model wymaga kalibracji pomiarami przy kilku syrenach, najpierw wśród zieleni przydomowej.
+   Pomiary wpisuje się w aplikacji (`measurements.py`); dopasowania parametrów do nich jeszcze nie ma.
 4. Syrena `SOiA-20260416-83861` ma w ewidencji gminę Słomniki, a współrzędne w powiecie
    cieszyńskim. Do wyjaśnienia z właścicielem danych; nie usuwać samodzielnie.
 5. `soia live models` dodaje V10 z BDOT10k, metodę V13 i dobór miejsc dla wszystkich

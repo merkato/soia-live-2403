@@ -102,6 +102,44 @@
   </section>
 
   <section>
+    <h2>Pomiary <span id="m-count"></span></h2>
+    <p class="muted">Porównanie zmierzonej głośności z modelem, zawsze dla syren z ewidencji. Zmiany w scenariuszu na nie nie wpływają.</p>
+    <div class="buttons">
+      <button id="m-add" class="primary" aria-pressed="false">Wskaż punkt pomiaru na mapie</button>
+      <button id="m-here">Użyj mojego położenia</button>
+    </div>
+    <form id="m-form" hidden>
+      <h3 id="m-title"></h3>
+      <p id="m-place" class="muted"></p>
+      <label class="field">Syrena <select id="m-siren" required></select></label>
+      <label class="field">Co mierzono <select id="m-kind"><option value="sygnał">sygnał alarmowy</option><option value="głos">komunikat głosowy</option></select></label>
+      <label class="field">Data i godzina <input id="m-measured_at" type="datetime-local" required></label>
+      <label class="line">Poziom z syreną, LAeq <span><input id="m-level_db" type="number" min="20" max="140" step="0.1" required> dB(A)</span></label>
+      <label class="line">Hałas tła <span><input id="m-background_db" type="number" min="10" max="120" step="0.1"> dB(A)</span></label>
+      <details>
+        <summary>Nazwa punktu, pogoda i uwagi</summary>
+        <label class="field">Nazwa punktu <input id="m-point" maxlength="80"></label>
+        <label class="line">Wiatr <span><input id="m-wind_ms" type="number" min="0" max="60" step="0.1"> m/s</span></label>
+        <label class="line">Kierunek, z którego wieje <span><input id="m-wind_dir" type="number" min="0" max="360" step="1"> °</span></label>
+        <label class="line">Temperatura <span><input id="m-temperature_c" type="number" min="-40" max="50" step="0.1"> °C</span></label>
+        <label class="line">Wilgotność <span><input id="m-humidity" type="number" min="0" max="100" step="1"> %</span></label>
+        <label class="line">Zrozumiałość mowy STI <span><input id="m-sti" type="number" min="0" max="1" step="0.01"></span></label>
+        <label class="field">Uwagi <input id="m-note" maxlength="300"></label>
+      </details>
+      <p class="muted">Mikrofon 1,5 m nad ziemią. Tło zmierz tuż przed uruchomieniem syreny.</p>
+      <div class="buttons"><button type="submit" class="primary">Zapisz pomiar</button><button type="button" id="m-cancel">Anuluj</button></div>
+    </form>
+    <div id="m-summary"></div>
+    <ul id="m-list"></ul>
+    <label class="check"><input type="checkbox" id="m-show" checked> Pokaż pomiary na mapie</label>
+    <div class="buttons">
+      <button id="m-export">Eksport CSV</button>
+      <button id="m-import">Import CSV</button>
+      <input id="m-file" type="file" accept=".csv,text/csv" hidden>
+    </div>
+  </section>
+
+  <section>
     <h2>Raport</h2>
     <p class="muted">Wyniki, porównanie z V10, propozycje miejsc, mapa pokrycia i mapa zmian dla bieżącego scenariusza.</p>
     <div class="buttons"><button id="report">Pobierz raport PDF</button></div>

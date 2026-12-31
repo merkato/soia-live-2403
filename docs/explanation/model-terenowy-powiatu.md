@@ -144,6 +144,18 @@ ten model nie liczy.
 
 Oba kryteria dotyczą osób na zewnątrz budynków.
 
+## Porównanie z pomiarami
+
+Od zmierzonego poziomu odejmowany jest energetycznie hałas tła:
+`10·log10(10^(L/10) − 10^(B/10))`. Pomiar mniej niż 3 dB powyżej tła jest pomijany. Wynik porównuje się
+z poziomem modelu w tej samej komórce 25 m, dla zmierzonej syreny z ewidencji, a przy próbie ogólnej dla
+najgłośniejszej z nich (model nie sumuje syren, więc przy kilku podobnie głośnych może zaniżać do kilku dB).
+
+Pokazywane są średnia różnica i odchylenie standardowe, osobno dla sygnału i głosu, a dla sygnału także
+według odległości i rodzaju terenu. Pominięte są punkty, w których model nie podaje poziomu. Są to zwykle
+miejsca, gdzie model może zaniżać, więc przy wielu takich punktach średnia jest przesunięta. Parametry
+modelu nie są na razie dopasowywane do pomiarów.
+
 ## Ograniczenia
 
 - brak wiatru, inwersji, odbić i charakterystyki kierunkowej syren;
