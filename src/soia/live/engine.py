@@ -36,6 +36,7 @@ THRESHOLDS = (65, 70, 75)
 FOOTPRINT_CACHE = 2000
 SCENARIO_CACHE = 24
 REACH_CACHE = 3000
+MAX_DEVICES = 30
 NEW_KIND = "cyfrowa"  # rodzaj dodanej syreny, gdy go nie podano
 NEW_HEIGHT_M = 12.0  # wysokość montażu proponowanych syren, źródła jej nie podają
 EDITABLE = ("lat", "lon", "moc_w", "wysokosc_nad_terenem_m", "rodzaj_syreny")
@@ -74,6 +75,11 @@ class Result:
     count: np.ndarray
     summary: dict[str, Any]
     active: list[dict[str, Any]]
+
+
+def in_use(operations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Zmiany bez planowanych syren, które użytkownik wyłączył na próbę."""
+    return [op for op in operations if op["operation"] != "add" or op.get("active") is not False]
 
 
 class Engine:
@@ -150,7 +156,8 @@ class Engine:
                     raise InventoryUpdateError(f"{ref}: brak pól {', '.join(missing)}")
                 if self.gmina_at(op["lon"], op["lat"]) is None:
                     raise InventoryUpdateError(f"{ref}: lokalizacja poza obszarem modelu")
-                active[ref] = {**op, "rodzaj_syreny": op.get("rodzaj_syreny") or NEW_KIND}
+                if op.get("active") is not False:   # wyłączona planowana syrena zostaje tylko na liście
+                    active[ref] = {**op, "rodzaj_syreny": op.get("rodzaj_syreny") or NEW_KIND}
             elif ref not in self.by_ref:
                 raise InventoryUpdateError(f"{ref}: rekord nie istnieje")
             elif op["operation"] == "disable":
@@ -170,7 +177,7 @@ class Engine:
         fields = ("operation", "nr_ref", *EDITABLE)
         rows = [
             {**op, "rodzaj_syreny": op.get("rodzaj_syreny") or NEW_KIND}
-            if op["operation"] == "add" else op for op in operations
+            if op["operation"] == "add" else op for op in in_use(operations)
         ]
         normal = sorted([str(op.get(f)) for f in fields] for op in rows)
         return hashlib.sha256(json.dumps(normal).encode()).hexdigest()[:20]
@@ -328,13 +335,13 @@ class Engine:
         }
 
     def place(self, operations: list[dict[str, Any]], mode: str, power: int,
-              count: int, masts: bool = True) -> dict[str, Any]:
+              count: int, masts: bool = True, lodging: bool = False) -> dict[str, Any]:
         """Propozycje nowych syren: wierne V13 albo dobór dla wszystkich mieszkańców."""
         if self.data.v10_loss is None or self.data.risk is None:
             raise InventoryUpdateError("Brak danych do doboru miejsc; uruchom: soia live models")
         if mode == "v13":
             return self._place_v13(operations, count)
-        return self._place_all(operations, profile_for_power(power), count, masts)
+        return self._place_all(operations, profile_for_power(power), count, masts, lodging)
 
     def _place_v13(self, operations: list[dict[str, Any]], count: int) -> dict[str, Any]:
         levels = self.v10_levels(self.scenario_key(operations), self.apply(operations))
@@ -359,25 +366,13 @@ class Engine:
         }
 
     def _place_all(self, operations: list[dict[str, Any]], power: int,
-                   count: int, masts: bool) -> dict[str, Any]:
+                   count: int, masts: bool, lodging: bool) -> dict[str, Any]:
         result = self.evaluate(operations)
         population = np.where(self.mask, self.data.population, 0)
         uncovered = np.where(result.best >= self.codes[THRESHOLDS[0]], 0, population)
-        sites = [site for site in self.data.sites if site["source"] == "bdot10k"]
-        if masts:
-            sites = sites + placement.mast_sites(self.data.grid, uncovered, sites)
-        index = np.full(population.shape, -1, dtype=np.int32)
         inhabited = population > 0
-        index[inhabited] = np.arange(int(inhabited.sum()), dtype=np.int32)
-        # Zasięgi miejsc zależą tylko od mocy, więc następne pytanie jest już szybkie.
-        with self._placement_lock:
-            known = self._reach.setdefault(power, {})
-            if len(known) > REACH_CACHE:  # maszty zależą od scenariusza, więc ich przybywa
-                known.clear()
-            for site in sites:
-                if site["id"] not in known:
-                    known[site["id"]] = self._covered_people(site["x"], site["y"], power, index)
-            reach = [known[site["id"]] for site in sites]
+        sites = self._sites(uncovered, masts, lodging)
+        reach = self._reach_of(sites, power, inhabited)
         chosen = placement.choose(reach, uncovered[inhabited], count)
         proposals = []
         for i, gain in chosen:
@@ -390,6 +385,75 @@ class Engine:
         return {
             "mode": "all", "proposals": proposals, "available": len(sites),
             "uncovered": round(float(uncovered.sum())),
+        }
+
+    def _sites(self, uncovered: np.ndarray, masts: bool, lodging: bool) -> list[dict[str, Any]]:
+        """Miejsca montażu: budynki publiczne, na życzenie także obiekty noclegowe i maszty."""
+        def of(source: str) -> list[dict[str, Any]]:
+            return [site for site in self.data.sites if site["source"] == source]
+        public = of("bdot10k")
+        # Maszty zależą tylko od budynków publicznych, więc obiekty noclegowe niczego nie zabierają.
+        extra = placement.mast_sites(self.data.grid, uncovered, public) if masts else []
+        return public + (of("zl") if lodging else []) + extra
+
+    def _reach_of(self, sites: list[dict[str, Any]], power: int, inhabited: np.ndarray) -> list[np.ndarray]:
+        index = np.full(inhabited.shape, -1, dtype=np.int32)
+        index[inhabited] = np.arange(int(inhabited.sum()), dtype=np.int32)
+        # Zasięgi miejsc zależą tylko od mocy, więc następne pytanie jest już szybkie.
+        with self._placement_lock:
+            known = self._reach.setdefault(power, {})
+            if len(known) > REACH_CACHE:  # maszty zależą od scenariusza, więc ich przybywa
+                known.clear()
+            for site in sites:
+                if site["id"] not in known:
+                    known[site["id"]] = self._covered_people(site["x"], site["y"], power, index)
+            return [known[site["id"]] for site in sites]
+
+    def plan(self, operations: list[dict[str, Any]], devices: dict[int, int], scope: str = "",
+             masts: bool = True, lodging: bool = False) -> dict[str, Any]:
+        """Rozstawia określoną liczbę syren w gminie, powiecie albo całym obszarze.
+
+        Liczą się mieszkańcy wskazanego terenu; miejsca montażu też muszą w nim leżeć.
+        """
+        if self.data.v10_loss is None or self.data.risk is None:
+            raise InventoryUpdateError("Brak danych do doboru miejsc; uruchom: soia live models")
+        powers = [profile_for_power(p) for p, n in devices.items() for _ in range(n)]
+        if not 1 <= len(powers) <= MAX_DEVICES:
+            raise InventoryUpdateError(f"Podaj od 1 do {MAX_DEVICES} syren")
+        chosen = [g["teryt"].startswith(scope) for g in self.data.meta["gminy"]]
+        if not any(chosen):
+            raise InventoryUpdateError("Nie ma takiej gminy ani powiatu w tym obszarze")
+        area = np.array([False, *chosen])[self.data.gmina]
+        result = self.evaluate(operations)
+        population = np.where(self.mask, self.data.population, 0)
+        uncovered = np.where(result.best >= self.codes[THRESHOLDS[0]], 0, population)
+        inside = np.where(area, uncovered, 0)
+        sites = [
+            site for site in self._sites(inside, masts, lodging)
+            if (cell := self.data.grid.index(site["x"], site["y"])) and area[cell]
+        ]
+        inhabited = population > 0
+        reach = {power: self._reach_of(sites, power, inhabited) for power in sorted(set(powers))}
+        spots = placement.assign(reach, inside[inhabited], powers)
+        left = np.where(area, 0, uncovered)[inhabited]
+        before = float(left.sum())
+        proposals = []
+        for power, i, gain in spots:
+            left[reach[power][i]] = 0
+            site = sites[i]
+            item = self._proposal(
+                f"DOBOR-{site['id']}", site["x"], site["y"], power, gain, place=site["kind"]
+            )
+            if item:
+                proposals.append(item)
+        total = float(population[area].sum())
+        covered = total - float(inside.sum())
+        gained = sum(item["new_population"] for item in proposals)
+        return {
+            "mode": "plan", "proposals": proposals, "available": len(sites),
+            "uncovered": round(float(inside.sum())), "total": round(total),
+            "covered": round(covered), "covered_after": round(covered + gained),
+            "outside": round(before - float(left.sum())), "unused": len(powers) - len(proposals),
         }
 
     # -- zapytanie punktowe -----------------------------------------------------------

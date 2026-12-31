@@ -4856,5 +4856,894 @@
   "y": 215153.8,
   "kind": "dworzec autobusowy",
   "source": "bdot10k"
+ },
+ {
+  "id": "B489842-199285",
+  "x": 489842.4,
+  "y": 199284.8,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B489595-199872",
+  "x": 489594.9,
+  "y": 199872.0,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B473645-210961",
+  "x": 473645.0,
+  "y": 210960.7,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487390-199004",
+  "x": 487390.2,
+  "y": 199003.6,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B493356-189640",
+  "x": 493355.7,
+  "y": 189639.9,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487906-205770",
+  "x": 487906.5,
+  "y": 205769.9,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B493646-188780",
+  "x": 493646.0,
+  "y": 188780.3,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487066-206884",
+  "x": 487066.1,
+  "y": 206884.1,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487553-205402",
+  "x": 487552.6,
+  "y": 205401.5,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B492748-189619",
+  "x": 492748.4,
+  "y": 189618.5,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B494951-196445",
+  "x": 494951.3,
+  "y": 196445.3,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487502-205761",
+  "x": 487502.5,
+  "y": 205761.1,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B493396-195418",
+  "x": 493395.9,
+  "y": 195418.3,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B493257-184293",
+  "x": 493257.0,
+  "y": 184293.5,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B498343-186570",
+  "x": 498342.9,
+  "y": 186570.4,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B490868-197663",
+  "x": 490867.6,
+  "y": 197662.8,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B490995-196312",
+  "x": 490994.7,
+  "y": 196312.4,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B485016-208335",
+  "x": 485016.4,
+  "y": 208335.3,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B489498-206073",
+  "x": 489498.5,
+  "y": 206072.7,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B475072-211087",
+  "x": 475071.9,
+  "y": 211086.6,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B498046-186767",
+  "x": 498045.8,
+  "y": 186767.0,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B486524-209860",
+  "x": 486523.8,
+  "y": 209860.2,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B488032-199697",
+  "x": 488032.2,
+  "y": 199697.4,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B484730-202677",
+  "x": 484730.5,
+  "y": 202676.9,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487486-203430",
+  "x": 487485.9,
+  "y": 203430.2,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B493116-189935",
+  "x": 493115.7,
+  "y": 189934.6,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B483584-207539",
+  "x": 483584.1,
+  "y": 207538.5,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B493905-189469",
+  "x": 493905.4,
+  "y": 189469.3,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487636-205111",
+  "x": 487636.3,
+  "y": 205111.3,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B491174-195975",
+  "x": 491173.6,
+  "y": 195975.5,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B495172-196695",
+  "x": 495172.2,
+  "y": 196695.3,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B489483-199505",
+  "x": 489483.5,
+  "y": 199505.0,
+  "kind": "hotel",
+  "source": "zl"
+ },
+ {
+  "id": "B487668-206089",
+  "x": 487668.1,
+  "y": 206088.9,
+  "kind": "sanatorium",
+  "source": "zl"
+ },
+ {
+  "id": "B487764-205419",
+  "x": 487763.5,
+  "y": 205418.7,
+  "kind": "sanatorium",
+  "source": "zl"
+ },
+ {
+  "id": "B484217-218955",
+  "x": 484216.7,
+  "y": 218954.8,
+  "kind": "ośrodek szkoleniowo-wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488829-199962",
+  "x": 488829.1,
+  "y": 199962.2,
+  "kind": "ośrodek szkoleniowo-wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B490915-197933",
+  "x": 490915.0,
+  "y": 197933.4,
+  "kind": "ośrodek szkoleniowo-wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488417-199869",
+  "x": 488417.2,
+  "y": 199869.4,
+  "kind": "ośrodek szkoleniowo-wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B481000-204481",
+  "x": 481000.3,
+  "y": 204481.0,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B498829-192105",
+  "x": 498829.4,
+  "y": 192104.6,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B487247-193003",
+  "x": 487246.9,
+  "y": 193003.0,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B496083-196757",
+  "x": 496082.7,
+  "y": 196757.0,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B486555-196893",
+  "x": 486555.5,
+  "y": 196893.0,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B495583-191166",
+  "x": 495583.3,
+  "y": 191165.6,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B495870-208879",
+  "x": 495869.8,
+  "y": 208878.5,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B489333-205820",
+  "x": 489332.5,
+  "y": 205820.0,
+  "kind": "schronisko turystyczne",
+  "source": "zl"
+ },
+ {
+  "id": "B488879-204173",
+  "x": 488878.7,
+  "y": 204173.5,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488698-204085",
+  "x": 488698.4,
+  "y": 204085.1,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488517-203909",
+  "x": 488516.8,
+  "y": 203909.1,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B486143-204926",
+  "x": 486143.0,
+  "y": 204925.9,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B489726-199600",
+  "x": 489726.1,
+  "y": 199600.4,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B493418-195780",
+  "x": 493417.9,
+  "y": 195779.9,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B486234-208874",
+  "x": 486234.4,
+  "y": 208873.5,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B491909-196661",
+  "x": 491908.6,
+  "y": 196660.6,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B489097-204362",
+  "x": 489097.0,
+  "y": 204361.9,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B492566-196254",
+  "x": 492566.1,
+  "y": 196253.6,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B490478-198998",
+  "x": 490477.7,
+  "y": 198997.5,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B490666-194939",
+  "x": 490666.2,
+  "y": 194939.1,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B495402-194668",
+  "x": 495401.6,
+  "y": 194668.4,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B489695-184162",
+  "x": 489695.2,
+  "y": 184161.6,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488031-203642",
+  "x": 488031.3,
+  "y": 203642.3,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B491083-195782",
+  "x": 491083.2,
+  "y": 195782.4,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B496250-205308",
+  "x": 496249.8,
+  "y": 205307.8,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B493609-202015",
+  "x": 493608.9,
+  "y": 202014.6,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B493949-196081",
+  "x": 493948.9,
+  "y": 196081.4,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B487150-198479",
+  "x": 487149.5,
+  "y": 198479.1,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B490290-197436",
+  "x": 490289.8,
+  "y": 197436.3,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B495203-194753",
+  "x": 495202.9,
+  "y": 194753.0,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B491647-189745",
+  "x": 491647.3,
+  "y": 189745.4,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488021-192935",
+  "x": 488020.8,
+  "y": 192935.1,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B494588-189135",
+  "x": 494588.2,
+  "y": 189135.0,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488691-195845",
+  "x": 488690.9,
+  "y": 195844.8,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B492916-196795",
+  "x": 492916.4,
+  "y": 196795.2,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B493068-206813",
+  "x": 493067.7,
+  "y": 206813.4,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B488504-200050",
+  "x": 488503.8,
+  "y": 200050.4,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B491594-194397",
+  "x": 491594.2,
+  "y": 194397.3,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B495612-194847",
+  "x": 495612.3,
+  "y": 194846.7,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B490899-197166",
+  "x": 490898.9,
+  "y": 197166.5,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B491626-195008",
+  "x": 491626.2,
+  "y": 195007.5,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B489817-197231",
+  "x": 489816.5,
+  "y": 197231.3,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B498223-197360",
+  "x": 498222.6,
+  "y": 197360.2,
+  "kind": "dom wypoczynkowy",
+  "source": "zl"
+ },
+ {
+  "id": "B494856-205711",
+  "x": 494855.5,
+  "y": 205710.7,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B491306-196908",
+  "x": 491306.4,
+  "y": 196908.2,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B486851-197488",
+  "x": 486850.5,
+  "y": 197488.0,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B470818-223685",
+  "x": 470817.9,
+  "y": 223684.7,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B493545-206261",
+  "x": 493545.5,
+  "y": 206261.3,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B493990-207588",
+  "x": 493989.6,
+  "y": 207587.8,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B497215-186638",
+  "x": 497214.8,
+  "y": 186637.7,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B489009-205662",
+  "x": 489008.7,
+  "y": 205662.0,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B481266-209527",
+  "x": 481265.8,
+  "y": 209527.4,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B486573-204056",
+  "x": 486573.5,
+  "y": 204056.4,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B490485-197987",
+  "x": 490485.4,
+  "y": 197986.5,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B488424-202573",
+  "x": 488424.3,
+  "y": 202572.9,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B498679-186723",
+  "x": 498679.3,
+  "y": 186723.2,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B497064-196898",
+  "x": 497063.6,
+  "y": 196898.0,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B490221-197890",
+  "x": 490221.4,
+  "y": 197889.9,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B485518-206129",
+  "x": 485518.1,
+  "y": 206129.1,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B493710-191854",
+  "x": 493709.9,
+  "y": 191853.9,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B485395-209620",
+  "x": 485395.3,
+  "y": 209619.6,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B486497-206469",
+  "x": 486496.9,
+  "y": 206468.6,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B490940-186152",
+  "x": 490940.3,
+  "y": 186151.6,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B491118-187750",
+  "x": 491118.2,
+  "y": 187750.2,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B489843-194431",
+  "x": 489842.8,
+  "y": 194431.4,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B490860-196079",
+  "x": 490860.3,
+  "y": 196078.8,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B490146-199690",
+  "x": 490145.6,
+  "y": 199690.3,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B492953-204182",
+  "x": 492953.5,
+  "y": 204182.5,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B482287-219748",
+  "x": 482287.1,
+  "y": 219748.2,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B495218-205672",
+  "x": 495217.9,
+  "y": 205671.7,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B491963-196163",
+  "x": 491963.0,
+  "y": 196163.3,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B496780-198018",
+  "x": 496780.3,
+  "y": 198017.7,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B489014-205433",
+  "x": 489014.1,
+  "y": 205433.0,
+  "kind": "pensjonat",
+  "source": "zl"
+ },
+ {
+  "id": "B485761-225536",
+  "x": 485760.7,
+  "y": 225535.8,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B484580-218416",
+  "x": 484580.1,
+  "y": 218415.6,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B486537-207094",
+  "x": 486536.8,
+  "y": 207093.9,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B491500-195438",
+  "x": 491500.3,
+  "y": 195438.3,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B484353-213432",
+  "x": 484353.1,
+  "y": 213431.6,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B486508-207470",
+  "x": 486508.3,
+  "y": 207470.4,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B481572-225702",
+  "x": 481571.7,
+  "y": 225702.2,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B494782-186864",
+  "x": 494782.0,
+  "y": 186864.3,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B488877-201633",
+  "x": 488876.8,
+  "y": 201633.2,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B487716-204836",
+  "x": 487716.3,
+  "y": 204836.3,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B493169-188424",
+  "x": 493169.3,
+  "y": 188423.7,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B486313-211055",
+  "x": 486312.6,
+  "y": 211054.8,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B490494-209759",
+  "x": 490493.6,
+  "y": 209759.1,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B484189-218605",
+  "x": 484189.1,
+  "y": 218604.9,
+  "kind": "zajazd",
+  "source": "zl"
+ },
+ {
+  "id": "B485985-206063",
+  "x": 485985.0,
+  "y": 206063.4,
+  "kind": "dom rekolekcyjny",
+  "source": "zl"
+ },
+ {
+  "id": "B474398-219034",
+  "x": 474398.2,
+  "y": 219033.6,
+  "kind": "dom dziecka",
+  "source": "zl"
  }
 ]

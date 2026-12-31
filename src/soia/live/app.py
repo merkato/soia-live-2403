@@ -30,7 +30,7 @@ from soia.inventory import InventoryUpdateError, read_updates
 
 from .accounts import AccountError, Accounts, TooManyAttempts, User
 from .areas import CODE, Areas, area_label
-from .engine import NEW_KIND, Engine
+from .engine import MAX_DEVICES, NEW_KIND, Engine, in_use
 from .measurements import (
     Measurement,
     MeasurementStore,
@@ -42,7 +42,7 @@ from .measurements import (
 )
 from .noise import CLASSES as NOISE_CLASSES
 from .noise import MAX_DB, MIN_DB
-from .report import build_report
+from .report import NEW_SIREN_PLN, build_report
 
 STATIC = Path(__file__).with_name("static")
 CSV_FIELDS = [
@@ -80,6 +80,7 @@ class Operation(BaseModel):
     wysokosc_nad_terenem_m: float | None = Field(None, ge=3, le=30)
     rodzaj_syreny: str | None = Field(None, max_length=60)
     reason: str = Field("", max_length=300)
+    active: bool = True   # False: planowana syrena wyłączona na próbę
 
 
 NoiseLevel = Annotated[float, Field(ge=MIN_DB, le=MAX_DB)]
@@ -101,11 +102,20 @@ class PointQuery(Scenario):
     lon: float
 
 
+class Device(BaseModel):
+    moc_w: Literal[300, 600, 900, 1200]
+    count: int = Field(ge=0, le=MAX_DEVICES)
+
+
 class PlacementQuery(Scenario):
-    mode: Literal["v13", "all"]
+    mode: Literal["v13", "all", "plan"]
     moc_w: Literal[300, 600, 900, 1200] = 900
     count: int = Field(5, ge=1, le=30)
     masts: bool = True
+    lodging: bool = False
+    # Tylko tryb „plan”: posiadane syreny i teren (kod powiatu lub gminy, pusty = cały obszar).
+    devices: list[Device] = Field(default_factory=list, max_length=4)
+    scope: str = Field("", pattern=r"^(\d{4}|\d{7})?$")
 
 
 class ReportQuery(Scenario):
@@ -114,6 +124,7 @@ class ReportQuery(Scenario):
     moc_w: Literal[300, 600, 900, 1200] = 900
     count: int = Field(5, ge=1, le=30)
     masts: bool = True
+    lodging: bool = False
 
 
 class SavedScenario(Scenario):
@@ -380,6 +391,8 @@ def create_app(
                 "classes": [{"name": name, "db": level} for name, level in NOISE_CLASSES],
             },
             "placement": engine.data.v10_loss is not None and engine.data.risk is not None,
+            "lodging": any(site["source"] == "zl" for site in engine.data.sites),
+            "siren_price": NEW_SIREN_PLN, "max_devices": MAX_DEVICES,
         }
 
     @api.post("/scenario")
@@ -407,7 +420,12 @@ def create_app(
 
     @api.post("/placement")
     def place(engine: AreaEngine, body: PlacementQuery) -> dict:
-        return engine.place(body.rows(), body.mode, body.moc_w, body.count, body.masts)
+        if body.mode == "plan":
+            devices: dict[int, int] = {}
+            for item in body.devices:
+                devices[item.moc_w] = devices.get(item.moc_w, 0) + item.count
+            return engine.plan(body.rows(), devices, body.scope, body.masts, body.lodging)
+        return engine.place(body.rows(), body.mode, body.moc_w, body.count, body.masts, body.lodging)
 
     def compared(area: str, engine: Engine) -> list[dict]:
         return [compare(engine, item) for item in app.state.measurements.list(area)]
@@ -418,14 +436,15 @@ def create_app(
         with report_lock:
             pdf = build_report(
                 engine, body.rows(), name=body.name, threshold=body.threshold,
-                power=body.moc_w, count=body.count, masts=body.masts,
+                power=body.moc_w, count=body.count, masts=body.masts, lodging=body.lodging,
                 background=body.background, measurements=compared(area, engine),
             )
         return Response(pdf, media_type="application/pdf")
 
     @api.post("/export", response_class=PlainTextResponse)
     def export(engine: AreaEngine, body: Scenario) -> Response:
-        rows = body.rows()
+        # Format krajowy nie zna syren wyłączonych na próbę, więc plik ich nie zawiera.
+        rows = in_use(body.rows())
         engine.apply(rows)
         for row in rows:
             if row["operation"] == "disable":

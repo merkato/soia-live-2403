@@ -36,7 +36,7 @@ from reportlab.platypus import (
 from shapely.geometry import shape
 
 from . import national, noise, placement
-from .engine import THRESHOLDS, Engine, Result, is_digital
+from .engine import THRESHOLDS, Engine, Result, in_use, is_digital
 from .measurements import ALL_SIRENS, FEW, summarise
 
 FONTS = (
@@ -318,7 +318,7 @@ def _as_additions(engine: Engine, operations: list[dict], proposals: list[dict])
 
 
 def _variants(engine: Engine, operations: list[dict], power: int, count: int,
-              masts: bool) -> list[dict[str, Any]]:
+              masts: bool, lodging: bool = False) -> list[dict[str, Any]]:
     """Trzy zestawy propozycji, każdy policzony tak, jakby włączono go w całości."""
     found = [("Analiza krajowa V13", "N", "Kandydaci z wydania krajowego 2026.05: strefy powodziowe, "
               "zasięg według opublikowanego V10.", engine.data.proposals)]
@@ -331,8 +331,9 @@ def _variants(engine: Engine, operations: list[dict], power: int, count: int,
         found.append((
             "Dobór dla wszystkich", "D", "Miejsca, które w modelu terenowym obejmą najwięcej osób "
             f"spoza zasięgu 65 dB(A); moc {_number(power)} W"
-            f"{', także maszty wolnostojące' if masts else ', tylko budynki publiczne'}.",
-            engine.place(operations, "all", power, count, masts)["proposals"],
+            f"; budynki publiczne{', obiekty noclegowe (ZL V)' if lodging else ''}"
+            f"{', maszty wolnostojące' if masts else ''}.",
+            engine.place(operations, "all", power, count, masts, lodging)["proposals"],
         ))
     variants = []
     for name, letter, note, proposals in found:
@@ -531,7 +532,9 @@ def _places(items: list[dict]) -> dict[tuple[float, float], dict]:
 class _Report:
     def __init__(self, engine: Engine, operations: list[dict], name: str, threshold: int,
                  power: int, count: int, masts: bool, background: list[float] | None = None,
-                 measurements: list[dict[str, Any]] | None = None):
+                 measurements: list[dict[str, Any]] | None = None, lodging: bool = False):
+        self.parked = len(operations) - len(in_use(operations))
+        operations = in_use(operations)
         self.measurements = measurements or []
         self.engine, self.operations, self.name, self.t = engine, operations, name, threshold
         self.base, self.now = engine.baseline, engine.evaluate(operations)
@@ -540,8 +543,8 @@ class _Report:
         self.has_noise = engine.data.noise is not None
         heard = engine.summary(self.now, self.background)
         self.heard, self.heard_base = heard["population"], heard["baseline"]
-        self.power, self.masts = power, masts
-        self.variants = _variants(engine, operations, power, count, masts)
+        self.power, self.masts, self.lodging = power, masts, lodging
+        self.variants = _variants(engine, operations, power, count, masts, lodging)
         self.regular, self.bold = _fonts()
         self.atlas = _Atlas(engine, self.regular, self.bold)
         self.has_v10_bdot = engine.data.v10_loss is not None
@@ -734,6 +737,9 @@ class _Report:
 
     def changes(self) -> list:
         out = [Paragraph("Zmiany w scenariuszu", self.h1)]
+        if self.parked:
+            out.append(Paragraph(f"Planowane syreny wyłączone na próbę: {self.parked}. Raport ich nie uwzględnia.",
+                                 self.text))
         if not self.changed:
             return [*out, Paragraph("Brak zmian: raport opisuje stan z ewidencji.", self.text)]
         names = {"add": "dodana", "disable": "wyłączona", "update": "zmieniona"}
@@ -1094,7 +1100,8 @@ class _Report:
         if data.v10_loss is None or data.risk is None:
             return None
         everything = len(data.gmina.ravel())
-        found = engine.place(self.operations, "all", self.power, everything, self.masts)["proposals"]
+        found = engine.place(
+            self.operations, "all", self.power, everything, self.masts, self.lodging)["proposals"]
         v13 = engine.place(self.operations, "v13", self.power, everything, self.masts)["proposals"]
 
         def places(proposals: list[dict]) -> list[dict]:
@@ -1342,6 +1349,6 @@ class _Report:
 def build_report(engine: Engine, operations: list[dict[str, Any]], *, name: str = "", threshold: int = 65,
                  power: int = 900, count: int = 5, masts: bool = True,
                  background: list[float] | None = None,
-                 measurements: list[dict[str, Any]] | None = None) -> bytes:
+                 measurements: list[dict[str, Any]] | None = None, lodging: bool = False) -> bytes:
     return _Report(engine, operations, name, threshold, power, count, masts, background,
-                   measurements).build()
+                   measurements, lodging).build()

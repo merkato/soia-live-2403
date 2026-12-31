@@ -98,7 +98,7 @@ def test_prepare_builds_one_dataset(layers, tmp_path, monkeypatch):
     ])
     result = prep.prepare(
         ["0261", "0206"], data_root=tmp_path, manifest_path=tmp_path, cache=tmp_path,
-        output=tmp_path / "out", terrain_source="copernicus", name="KM PSP Miasto",
+        output=tmp_path / "out", terrain_source="copernicus", name="KM PSP Miasto", corrections=None,
     )
     data = load_dataset(tmp_path / "out")
     assert result["obszar"] == data.meta["nazwa"] == "KM PSP Miasto"

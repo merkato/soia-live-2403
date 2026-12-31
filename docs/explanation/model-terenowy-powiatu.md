@@ -109,6 +109,15 @@ z BDOT10k (remizy, urzędy, szkoły, domy kultury i podobne, jedno na 100 m) ora
 gdzie co najmniej 30 osób poza zasięgiem mieszka dalej niż 1 km od takiego budynku.
 Dobór nie zna własności, zasilania, stanu dachu ani uciążliwości hałasu dla sąsiadów.
 
+Na życzenie dochodzą **obiekty zamieszkania zbiorowego** (kategoria ZL V i podobne): hotele, sanatoria,
+schroniska, domy wypoczynkowe, pensjonaty, internaty i domy dziecka z BDOT10k. Brane są budynki od 200 m²,
+jeden na 200 m i tylko tam, gdzie w promieniu 200 m nie ma budynku publicznego. Dane o ludności obejmują
+stałych mieszkańców. Turystów model nie liczy, więc korzyść dla nich nie jest widoczna w wynikach.
+
+**Rozmieszczenie określonej liczby syren** szuka miejsc w gminie, powiecie albo całym obszarze i liczy
+tylko mieszkańców tego terenu. Zaczyna od doboru zachłannego, a potem przestawia syreny, dopóki przybywa
+osób w zasięgu. W testach na małych zadaniach wynik był najwyżej o 3% gorszy od najlepszego możliwego.
+
 ## Hałas tła i komunikaty głosowe
 
 Progi 65, 70 i 75 dB(A) nie zależą od miejsca. Wytyczne CNBOP-PIB z 2026 r., za PN-EN ISO 7731,

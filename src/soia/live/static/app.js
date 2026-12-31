@@ -19,6 +19,7 @@ const PLACE_HELP = {
   published: "Kandydaci z wydania krajowego 2026.05: tylko strefy powodziowe, zasięg według V10.",
   v13: "Ta sama metoda dla bieżącego scenariusza: strefy powodziowe, zasięg V10 z BDOT10k. Liczba osób to ludność luki, a nie policzony zasięg.",
   all: "Miejsca, które w modelu terenowym obejmą najwięcej osób spoza zasięgu. Pierwsze liczenie dla danej mocy trwa do minuty.",
+  plan: "Najlepsze miejsca dla podanej liczby syren. Liczą się mieszkańcy wskazanego terenu, którzy są dziś poza zasięgiem 65 dB(A).",
 };
 
 let config, session, area, base, map, overlay, summary, layer = "coverage", adding = false, controller, toastTimer;
@@ -48,8 +49,14 @@ const operations = () => [...ops.values()];
 let background = null;          // własne poziomy hałasu tła; null = domyślne
 const edits = new Map();        // zmienione parametry wyłączonych syren, do przywrócenia
 
+const isOff = (op) => op?.operation === "disable" || (op?.operation === "add" && op.active === false);
+
 function setActive(ref, on) {
   const op = ops.get(ref);
+  if (op?.operation === "add") {
+    ops.set(ref, { ...op, active: on });
+    return;
+  }
   if (on && op?.operation === "disable") {
     if (edits.has(ref)) ops.set(ref, edits.get(ref));
     else ops.delete(ref);
@@ -145,7 +152,7 @@ function drawMarkers() {
     const state = { disable: "off", update: "edited" }[ops.get(ref)?.operation] ?? "";
     wanted.set(ref, `${state}${sirens.get(ref).in_powiat ? "" : " outside"}`);
   }
-  for (const op of ops.values()) if (op.operation === "add") wanted.set(op.nr_ref, "added");
+  for (const op of ops.values()) if (op.operation === "add") wanted.set(op.nr_ref, isOff(op) ? "added off" : "added");
   if ($("show-proposals").checked) for (const ref of proposals.keys()) if (!wanted.has(ref)) wanted.set(ref, "proposal");
   for (const [ref, marker] of markers) if (!wanted.has(ref)) { marker.remove(); markers.delete(ref); }
   for (const [ref, state] of wanted) {
@@ -154,7 +161,7 @@ function drawMarkers() {
     const look = `${state}|${size}`;
     let marker = markers.get(ref);
     if (!marker) {
-      marker = L.marker([item.lat, item.lon], { draggable: state === "added", title: ref, keyboard: true });
+      marker = L.marker([item.lat, item.lon], { draggable: state.startsWith("added"), title: ref, keyboard: true });
       marker.bindPopup(() => popup(ref), { autoPanPaddingTopLeft: [10, 100] });
       marker.on("dragend", () => {
         const { lat, lng } = marker.getLatLng();
@@ -166,7 +173,7 @@ function drawMarkers() {
     if (marker.look !== look) {
       marker.look = look;
       marker.setIcon(L.divIcon({ className: `siren ${state}`, iconSize: [size, size] }));
-      if (marker.dragging) state === "added" ? marker.dragging.enable() : marker.dragging.disable();
+      if (marker.dragging) state.startsWith("added") ? marker.dragging.enable() : marker.dragging.disable();
     }
     marker.setLatLng([item.lat, item.lon]);
   }
@@ -196,7 +203,7 @@ function popup(ref) {
     return box;
   }
   const item = current(ref);
-  const off = op?.operation === "disable";
+  const off = isOff(op);
   const added = op?.operation === "add";
   const only = summary?.only_covered_by[ref];
   const power = [300, 600, 900, 1200].find((w) => item.moc_w <= w + 150) ?? 1200;
@@ -204,6 +211,7 @@ function popup(ref) {
     ${item.gmina ? `<p>${esc(item.gmina)}</p>` : ""}
     ${kindText(item)}
     ${item.wlasciciel ? `<p>Właściciel: <b>${esc(item.wlasciciel)}</b></p>` : ""}
+    ${item.poprawka ? `<p class="muted">Poprawka lokalna: ${esc(item.poprawka)}</p>` : ""}
     ${off ? "<p><b>Wyłączona w tym scenariuszu.</b></p>" : `<p>${only ? `Tylko ta syrena obejmuje <b>${nf.format(only)}</b> osób.` : "Jej zasięg pokrywają też inne syreny."}</p>
     <div class="row"><label>Moc <select>${[300, 600, 900, 1200].map((w) => `<option value="${w}"${w === power ? " selected" : ""}>${w} W</option>`).join("")}</select></label>
     <label>Wys. <input type="number" min="3" max="30" step="0.5" value="${esc(item.wysokosc_nad_terenem_m)}"> m</label></div>`}
@@ -215,8 +223,10 @@ function popup(ref) {
     node.onclick = () => { action(); map.closePopup(); refresh(); };
     buttons.append(node);
   };
-  if (off) button("Włącz ponownie", () => setActive(ref, true));
-  else {
+  if (off) {
+    button("Włącz ponownie", () => setActive(ref, true));
+    if (added) button("Usuń", () => ops.delete(ref));
+  } else {
     const [select, input] = [box.querySelector("select"), box.querySelector("input")];
     const edit = () => {
       if (!input.checkValidity()) return toast("Wysokość musi mieścić się w zakresie 3–30 m");
@@ -228,9 +238,9 @@ function popup(ref) {
     };
     select.onchange = edit;
     input.onchange = edit;
+    button("Wyłącz", () => setActive(ref, false));
     if (added) button("Usuń", () => ops.delete(ref));
     else {
-      button("Wyłącz", () => setActive(ref, false));
       if (op) button("Przywróć", () => ops.delete(ref));
     }
   }
@@ -241,12 +251,13 @@ function popup(ref) {
 let placeMode = "published";    // tryb propozycji pokazanych na mapie
 const siteName = (item) => (item.place ? SITE_NAMES[item.place] ?? item.place : "");
 const people = (item) => nf.format(Math.round(item.new_population));
-const proposalNote = (item) => placeMode === "all"
+const byModel = () => placeMode === "all" || placeMode === "plan";
+const proposalNote = (item) => byModel()
   ? `Po uwzględnieniu wcześniejszych propozycji z listy obejmie ${people(item)} osób spoza zasięgu.`
   : `Luka w strefie powodziowej: ${people(item)} osób poza zasięgiem według V10. Zasięg tej syreny nie był liczony.`;
 
 function enableProposal(item) {
-  const reason = { published: "propozycja z analizy krajowej V13", v13: "propozycja metodą V13 na BDOT10k", all: "dobór dla wszystkich mieszkańców" }[placeMode];
+  const reason = { published: "propozycja z analizy krajowej V13", v13: "propozycja metodą V13 na BDOT10k", all: "dobór dla wszystkich mieszkańców", plan: "plan rozmieszczenia nowych syren" }[placeMode];
   ops.set(item.nr_ref, { operation: "add", nr_ref: item.nr_ref, lat: item.lat, lon: item.lon, moc_w: item.moc_w, wysokosc_nad_terenem_m: item.wysokosc_nad_terenem_m, rodzaj_syreny: "cyfrowa", reason });
 }
 
@@ -265,7 +276,7 @@ function drawProposals() {
   list.replaceChildren();
   for (const item of proposals.values()) {
     const li = document.createElement("li");
-    li.innerHTML = `<button class="link" title="Pokaż na mapie">${esc(item.gmina)}${item.place ? `, ${esc(siteName(item))}` : ""}<small>${nf.format(item.moc_w)} W, ${placeMode === "all" ? "+" : "luka "}${people(item)} os.</small></button>`;
+    li.innerHTML = `<button class="link" title="Pokaż na mapie">${esc(item.gmina)}${item.place ? `, ${esc(siteName(item))}` : ""}<small>${nf.format(item.moc_w)} W, ${byModel() ? "+" : "luka "}${people(item)} os.</small></button>`;
     li.firstChild.onclick = () => {
       map.setView([item.lat, item.lon], Math.max(map.getZoom(), 13));
       if (!$("show-proposals").checked) { $("show-proposals").checked = true; drawMarkers(); }
@@ -281,23 +292,69 @@ function drawProposals() {
   $("place-all").hidden = ![...proposals.keys()].some((ref) => !ops.has(ref));
 }
 
+const useLodging = () => config.lodging && $("place-lodging").checked;
+
 function changeMode() {
   const mode = $("place-mode").value;
   $("place-help").textContent = PLACE_HELP[mode];
-  $("place-options").hidden = $("place").hidden = mode === "published";
-  $("place-power-label").hidden = $("place-masts-label").hidden = mode !== "all";
+  $("place").hidden = mode === "published";
+  $("place-options").hidden = mode === "published" || mode === "plan";
+  $("plan").hidden = mode !== "plan";
+  $("place-power-label").hidden = mode !== "all";
+  $("place-masts-label").hidden = mode !== "all" && mode !== "plan";
+  $("place-lodging-label").hidden = $("place-masts-label").hidden || !config.lodging;
   showProposals(mode === "published" ? config.proposals : [], mode);
 }
 
+// -- plan dla posiadanych syren albo budżetu --------------------------------------------
+const deviceInputs = () => [...document.querySelectorAll("[data-device]")];
+const planDevices = () => deviceInputs().map((input) => ({ moc_w: +input.dataset.device, count: +input.value }));
+const planCount = () => planDevices().reduce((sum, d) => sum + d.count, 0);
+
+function drawPlanCost() {
+  $("plan-cost").textContent = `Razem: ${nf.format(planCount())} szt., szacunkowo ${nf.format(planCount() * config.siren_price)} zł (${nf.format(config.siren_price)} zł za syrenę bez względu na moc, według KG PSP).`;
+}
+
+function useBudget() {
+  if ($("plan-budget").value === "") return;
+  const affordable = Math.floor(+$("plan-budget").value / config.siren_price);
+  for (const input of deviceInputs()) input.value = input.dataset.device === "600" ? Math.min(affordable, config.max_devices) : 0;
+  if (affordable < 1) toast(`To mniej niż koszt jednej syreny, ${nf.format(config.siren_price)} zł`);
+  if (affordable > config.max_devices) toast(`Jeden plan obejmuje najwyżej ${config.max_devices} syren`);
+  drawPlanCost();
+}
+
+function buildPlan() {
+  const [all, ...gminy] = config.v10_population;
+  const powiaty = config.powiaty.filter((p) => config.powiaty.length > 1 && gminy.filter((g) => g.teryt.startsWith(p.teryt)).length > 1);
+  $("plan-scope").replaceChildren(new Option(`cały obszar: ${config.obszar ?? all.nazwa}`, ""),
+    ...powiaty.map((p) => new Option(`powiat ${p.nazwa}`, p.teryt)),
+    ...gminy.map((g) => new Option(`gmina ${g.nazwa}`, g.teryt)));
+  for (const input of deviceInputs()) input.oninput = () => { $("plan-budget").value = ""; drawPlanCost(); };
+  $("plan-budget").oninput = useBudget;
+  drawPlanCost();
+}
+
+function planResult(found) {
+  const share = (n) => `${pf.format(found.total ? (100 * n) / found.total : 0)}%`;
+  const place = $("plan-scope").selectedOptions[0].textContent;
+  return `${place[0].toLocaleUpperCase("pl")}${place.slice(1)}: zasięg wzrośnie z ${share(found.covered)} do ${share(found.covered_after)} mieszkańców (+${nf.format(found.covered_after - found.covered)}).`
+    + (found.outside ? ` Poza tym terenem przybędzie ${nf.format(found.outside)} osób.` : "")
+    + (found.unused ? ` Niewykorzystane syreny: ${nf.format(found.unused)}, bo nie objęłyby nikogo nowego.` : "")
+    + ` Sprawdzono ${nf.format(found.available)} miejsc.`;
+}
+
 async function findPlaces() {
-  if (!$("place-count").checkValidity()) return toast("Liczba miejsc musi mieścić się w zakresie 1–30");
+  if ($("place-mode").value === "plan") {
+    if (!deviceInputs().every((input) => input.value !== "" && input.checkValidity()) || planCount() < 1 || planCount() > config.max_devices) return toast(`Podaj od 1 do ${config.max_devices} syren`);
+  } else if (!$("place-count").checkValidity()) return toast("Liczba miejsc musi mieścić się w zakresie 1–30");
   const mode = $("place-mode").value;
   $("place").disabled = $("place-mode").disabled = true;
   $("place").textContent = "Liczę…";
   try {
-    const found = await (await post(`${base}/placement`, { mode, operations: operations(), moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).json();
+    const found = await (await post(`${base}/placement`, { mode, operations: operations(), moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked, lodging: useLodging(), ...(mode === "plan" ? { devices: planDevices(), scope: $("plan-scope").value } : {}) })).json();
     showProposals(found.proposals, mode);
-    $("place-help").textContent = mode === "all"
+    $("place-help").textContent = mode === "plan" ? planResult(found) : mode === "all"
       ? `Sprawdzono ${nf.format(found.available)} miejsc. Poza zasięgiem jest ${nf.format(found.uncovered)} osób, propozycje obejmą ${nf.format(Math.round(found.proposals.reduce((sum, p) => sum + p.new_population, 0)))} z nich.`
       : `Luk w strefach powodziowych: ${nf.format(found.available)}, mieszka w nich ${nf.format(found.uncovered)} osób. Pokazano najwyżej ocenione.`;
     if (!found.proposals.length) toast("Nie znaleziono miejsc, które coś poprawią");
@@ -312,14 +369,19 @@ function drawChanges() {
   for (const op of ops.values()) {
     const li = document.createElement("li");
     const item = current(op.nr_ref);
-    const text = { add: "dodana", disable: "wyłączona", update: "zmieniona" }[op.operation];
+    const text = isOff(op) && op.operation === "add" ? "dodana, teraz wyłączona" : { add: "dodana", disable: "wyłączona", update: "zmieniona" }[op.operation];
     li.innerHTML = `<span>${esc(op.nr_ref)}<small>${text}${op.operation === "disable" ? "" : `, ${nf.format(item.moc_w)} W, ${nf.format(item.wysokosc_nad_terenem_m)} m`}</small></span>`;
     li.firstChild.style.cursor = "pointer";
     li.firstChild.onclick = () => map.setView([item.lat, item.lon], Math.max(map.getZoom(), 13));
     const undo = document.createElement("button");
     undo.className = "link";
-    undo.textContent = "Cofnij";
+    undo.textContent = op.operation === "add" ? "Usuń" : "Cofnij";
     undo.onclick = () => { ops.delete(op.nr_ref); refresh(); };
+    if (op.operation === "add") {
+      const toggle = Object.assign(document.createElement("button"), { className: "link", textContent: isOff(op) ? "Włącz" : "Wyłącz" });
+      toggle.onclick = () => { setActive(op.nr_ref, isOff(op)); refresh(); };
+      li.append(toggle);
+    }
     li.append(undo);
     list.append(li);
   }
@@ -493,7 +555,8 @@ let analyses = [];
 const OLD_DRAFT = "soia-draft";    // zapis sprzed podziału na obszary
 const draftKey = () => `${OLD_DRAFT}:${area}:${session.user?.login ?? ""}`;
 // Bez własnego tła zapis wygląda jak dawniej, więc starsze szkice pozostają zgodne.
-const snapshot = (list, levels) => JSON.stringify(list) + (levels ? JSON.stringify(levels) : "");
+// Włączona syrena to stan domyślny, więc jej `active` nie jest zmianą.
+const snapshot = (list, levels) => JSON.stringify(list, (key, value) => (key === "active" && value !== false ? undefined : value)) + (levels ? JSON.stringify(levels) : "");
 const dirty = () => snapshot(operations(), background) !== (analysis?.saved ?? "[]");
 const mayDiscard = () => !dirty() || confirm("Bieżące zmiany nie są zapisane i przepadną. Kontynuować?");
 const hashId = () => location.hash.match(/^#s=([\w-]+)$/)?.[1];
@@ -609,6 +672,8 @@ function download(blob, name) {
 async function exportCsv() {
   try {
     download(await (await post(`${base}/export`, { operations: operations() })).blob(), `zmiany_syren_${config.teryt}.csv`);
+    const parked = operations().filter((op) => op.operation === "add" && isOff(op)).length;
+    if (parked) toast(`Plik nie zawiera wyłączonych syren planowanych: ${parked}`);
   } catch (error) { toast(error.message); }
 }
 
@@ -619,7 +684,7 @@ async function makeReport() {
   button.textContent = "Przygotowuję raport, do minuty…";
   try {
     const name = analysis ? `${analysis.name}${dirty() ? " (z niezapisanymi zmianami)" : ""}` : "";
-    const pdf = await (await post(`${base}/report`, { operations: operations(), name, threshold: +$("threshold").value || 65, background, moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked })).blob();
+    const pdf = await (await post(`${base}/report`, { operations: operations(), name, threshold: +$("threshold").value || 65, background, moc_w: +$("place-power").value, count: +$("place-count").value, masts: $("place-masts").checked, lodging: useLodging() })).blob();
     download(pdf, `raport_syren_${config.teryt}_${new Date().toLocaleDateString("sv")}.pdf`);
     toast("Raport jest w pobranych plikach.");
   } catch (error) { toast(error.message); }
@@ -756,6 +821,7 @@ function openMeasure(item) {
   $("m-measured_at").value = item.measured_at ?? now;
   for (const name of [...M_TEXT, ...M_NUMBERS]) $(`m-${name}`).value = item[name] ?? "";
   $("m-form").querySelector("details").open = [...M_TEXT, "sti", "wind_ms", "wind_dir", "temperature_c", "humidity"].some((name) => item[name] != null && item[name] !== "");
+  $("group-measures").open = true;
   $("m-form").hidden = false;
   $("m-form").scrollIntoView({ block: "start" });
   $("m-siren").focus({ preventScroll: true });
@@ -914,6 +980,7 @@ async function start() {
   $("place-mode").onchange = changeMode;
   $("place").onclick = findPlaces;
   $("place-all").onclick = () => { for (const item of proposals.values()) if (!ops.has(item.nr_ref)) enableProposal(item); refresh(); };
+  buildPlan();
   changeMode();
   $("threshold").onchange = drawStats;
   $("add").onclick = () => setAdding(adding === "siren" ? false : "siren");
@@ -938,4 +1005,22 @@ async function start() {
   else setAnalysis(analysis);
   await Promise.all([loadAnalyses(), loadMeasures()]);
 }
+// -- zwijane grupy panelu; przeglądarka pamięta zwinięte ------------------------------
+function startGroups() {
+  const key = "soia-live-zwiniete", groups = [...document.querySelectorAll(".group")];
+  let closed = [];
+  try { closed = JSON.parse(localStorage.getItem(key)) ?? []; } catch { /* bez pamięci wszystko zostaje rozwinięte */ }
+  const anyOpen = () => groups.some((group) => group.open);
+  const label = () => { $("groups-toggle").textContent = anyOpen() ? "Zwiń wszystkie" : "Rozwiń wszystkie"; };
+  for (const group of groups) {
+    group.open = !closed.includes(group.id);
+    group.ontoggle = () => {
+      label();
+      try { localStorage.setItem(key, JSON.stringify(groups.filter((g) => !g.open).map((g) => g.id))); } catch { /* jw. */ }
+    };
+  }
+  $("groups-toggle").onclick = () => { const open = !anyOpen(); for (const group of groups) group.open = open; };
+  label();
+}
+startGroups();
 start().catch((error) => { $("subtitle").textContent = `Nie udało się uruchomić: ${error.message}`; });

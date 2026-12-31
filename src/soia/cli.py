@@ -66,6 +66,11 @@ def _parser() -> argparse.ArgumentParser:
             step.add_argument(
                 "--manifest", type=Path, default=Path("data/manifests/data-manifest.json")
             )
+    step = live_commands.add_parser("sirens", help="nałóż trwałe poprawki ewidencji na gotowy zestaw")
+    step.add_argument("--data", type=Path, default=Path("data/live/2403"))
+    step.add_argument("--manifest", type=Path, default=Path("data/manifests/data-manifest.json"))
+    step.add_argument("--data-dir", type=Path, default=Path("data"), help="katalog z wydaniem danych")
+    step.add_argument("--corrections", type=Path, default=Path("data/corrections/live"))
     serve = live_commands.add_parser("serve", help="uruchom interfejs WWW")
     serve.add_argument("--data", type=Path, help="jeden zestaw danych, bez logowania; domyślnie data/live/2403")
     serve.add_argument("--areas", type=Path, help="katalog wielu obszarów; włącza logowanie")
@@ -176,12 +181,18 @@ def _live(args: argparse.Namespace) -> None:
             dataset_code,
             prepare,
             replace_cover,
+            replace_sirens,
             replace_terrain,
         )
     except ImportError as error:
         raise RuntimeError(f"brak zależności ({error.name}); zainstaluj dodatek 'live'") from error
     steps = {"check": check_sources, "terrain": replace_terrain, "cover": replace_cover,
              "noise": add_noise}
+    if args.live_command == "sirens":
+        release = fetch_release(load_manifest(args.manifest), args.data_dir, role="quickstart")
+        result = replace_sirens(args.data, release, args.corrections)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
     if args.live_command == "models":
         result = add_national_models(args.data, args.cache, args.manifest)
         print(json.dumps(result, ensure_ascii=False, indent=2))

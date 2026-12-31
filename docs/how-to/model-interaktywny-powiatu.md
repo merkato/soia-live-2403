@@ -70,6 +70,11 @@ Podmiana obejmuje tylko powiat, bo paczka GUGiK kończy się na jego granicy. W 
 zostają WorldCover i OpenStreetMap. Paczka zostaje w `data/cache/live/bdot10k`; aby pobrać
 nowszą, usuń ją i uruchom polecenie ponownie. Aplikacja wczytuje dane przy starcie.
 
+## Panel boczny
+
+Kliknij nagłówek grupy, np. „Nowa syrena”, aby ją zwinąć lub rozwinąć. „Zwiń wszystkie” zostawia
+same nagłówki i główny wynik. Przeglądarka pamięta układ na danym komputerze.
+
 ## Propozycje nowych miejsc i V10 z BDOT10k
 
 Zestaw `2403` ma już potrzebne dane. Po ponownym `soia live prepare` dodaj je poleceniem
@@ -79,16 +84,26 @@ Zestaw `2403` ma już potrzebne dane. Po ponownym `soia live prepare` dodaj je p
 docker compose -f deploy/local.yml run --rm app models
 ```
 
-W sekcji „Propozycje miejsc” są trzy sposoby wyboru:
+W sekcji „Propozycje miejsc” są cztery sposoby wyboru:
 
 - **Analiza krajowa V13, opublikowana**: kandydaci z wydania 2026.05, bez zmian;
 - **Metoda V13 na danych BDOT10k**: ta sama metoda dla bieżącego scenariusza. Szuka tylko
   w strefach powodziowych, a liczba osób to ludność luki, nie policzony zasięg;
 - **Dla wszystkich mieszkańców**: miejsca, które w modelu terenowym obejmą najwięcej osób
   spoza zasięgu, dla wybranej mocy i liczby syren. Pierwsze liczenie dla danej mocy trwa
-  do minuty, następne ułamek sekundy.
+  do minuty, następne ułamek sekundy;
+- **Rozmieść określoną liczbę syren**: wskaż gminę, powiat albo cały obszar i podaj, ile syren
+  jakiej mocy jest do zamontowania. Zamiast liczby można wpisać budżet; program przeliczy go na
+  syreny 600 W po 40 000 zł. Wynik podaje zasięg wskazanego terenu przed zmianą i po niej.
 
-Oba przeliczane tryby uwzględniają zmiany w scenariuszu. Warstwa „V10 z BDOT10k” pokazuje
+W dwóch ostatnich trybach można dołączyć hotele, pensjonaty, internaty i inne obiekty zamieszkania
+zbiorowego (ZL V). Zwykle są prywatne, więc montaż wymaga zgody właściciela.
+
+Dodaną lub proponowaną syrenę można na chwilę **wyłączyć** i włączyć ponownie: w okienku na mapie albo
+na liście „Zmiany”. Zostaje w zapisanej analizie, ale nie wpływa na wyniki, raport ani koszty. Eksport CSV
+pomija takie syreny.
+
+Trzy przeliczane tryby uwzględniają zmiany w scenariuszu. Warstwa „V10 z BDOT10k” pokazuje
 model krajowy z karami według BDOT10k i też reaguje na zmiany.
 
 ## Hałas tła i komunikaty głosowe
@@ -167,7 +182,7 @@ Koszty używają stawek z „Analizy kierunkowej SOiA” KG PSP: 40 000 zł za n
 za integrację syreny bez GSM (stałe `NEW_SIREN_PLN` i `GSM_PLN` w `report.py`). Wymiana na
 większą moc jest liczona jak nowa syrena, co jest założeniem tego projektu.
 
-Próg pochodzi z góry panelu, a liczba, moc i maszty z sekcji „Propozycje miejsc” (na początku
+Próg pochodzi z góry panelu, a liczba, moc, maszty i obiekty ZL z sekcji „Propozycje miejsc” (na początku
 5 miejsc po 900 W). Pierwszy raport trwa do minuty, bo liczy dobór miejsc. Mapy mają jako tło
 cieniowany teren z danych aplikacji, więc raport nie wymaga internetu.
 

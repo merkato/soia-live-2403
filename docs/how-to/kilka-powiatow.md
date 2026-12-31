@@ -19,6 +19,18 @@ Przygotuj zestaw danych tak jak w [instrukcji modelu](model-interaktywny-powiatu
 docker compose -f deploy/wiele.yml build
 ```
 
+Trwałe poprawki ewidencji (nowe, zmodernizowane i usunięte syreny) są w `data/corrections/live`,
+po jednym pliku CSV na jednostkę. `prepare` nakłada je sam, a na gotowy zestaw nakłada je `sirens`:
+
+```bash
+docker run --rm -u 0 -v ./data:/work/data -w /work soia-wiele:1 sirens --data data/live/0206-0261
+```
+
+Pliki mają kolumny `operation` (`add`, `update`, `disable`), `nr_ref`, `teryt_gmi`, `gmina`, `lat`, `lon`,
+`rodzaj_syreny`, `moc_w`, `wysokosc_nad_terenem_m`, `wlasciciel`, `gsm_flag` i `reason`. Przy `update` puste pole
+oznacza brak zmiany. Moc syren analogowych podawaj jako równoważny profil: silnik poniżej ok. 3 kW to 300 W,
+od ok. 3 kW 900 W, od 4,5 kW 1200 W. Dane wydania z Zenodo pozostają bez zmian.
+
 Spakuj zestaw (plik trafi do `dist`, ok. 30 MB):
 
 ```bash

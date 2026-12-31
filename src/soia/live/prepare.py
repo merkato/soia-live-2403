@@ -18,6 +18,7 @@ from rasterio.transform import from_origin
 from scipy.ndimage import uniform_filter
 
 from soia.data import read_csv, table_path
+from soia.inventory import apply_updates, read_updates
 from soia.release import load_manifest
 from soia.teryt import parse_teryt
 
@@ -83,8 +84,38 @@ def area_name(powiaty: list[dict[str, str]]) -> str:
     return " i ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
 
 
-def _sirens(data_root: Path, area: Any, powiat: Any) -> list[dict[str, Any]]:
+CORRECTIONS = Path("data/corrections/live")
+CORRECTIONS_NOTE = "Poprawki ewidencji:"
+
+
+def _inventory(data_root: Path, layers: Path, corrections: Path | None) -> list[dict[str, str]]:
+    """Ewidencja V9 z wydania i trwałe poprawki lokalne; pliki wydania zostają bez zmian.
+
+    Każdy plik CSV z katalogu poprawek ma format nakładki krajowej (`operation`, `nr_ref`, …).
+    """
     rows = read_csv(table_path(data_root, "inventory-v9.csv"))
+    files = sorted(corrections.glob("*.csv")) if corrections and corrections.is_dir() else []
+    if not files:
+        return rows
+    codes = set(pyogrio.read_dataframe(
+        layers, layer="gminy", columns=["teryt_gmi"], read_geometry=False
+    ).teryt_gmi)
+    for path in files:
+        updates = read_updates(path)
+        rows, _ = apply_updates(rows, updates, valid_gmina_codes=codes)
+        reasons = {row["nr_ref"]: row.get("reason", "") for row in updates}
+        for row in rows:
+            if row["nr_ref"] in reasons:
+                row["poprawka"] = reasons[row["nr_ref"]] or path.stem
+    return [row for row in rows if row.get("active", "1") != "0"]
+
+
+def _corrections_note(sirens: list[dict[str, Any]]) -> list[str]:
+    changed = [s for s in sirens if s.get("poprawka")]
+    return [f"{CORRECTIONS_NOTE} dane lokalnej PSP, syreny dodane lub zmienione: {len(changed)}"] if changed else []
+
+
+def _sirens(rows: list[dict[str, str]], area: Any, powiat: Any) -> list[dict[str, Any]]:
     points = gpd.GeoSeries(
         gpd.points_from_xy([float(r["lon"]) for r in rows], [float(r["lat"]) for r in rows]),
         crs=4326,
@@ -98,10 +129,11 @@ def _sirens(data_root: Path, area: Any, powiat: Any) -> list[dict[str, Any]]:
             "moc_w": float(row["moc_w"]),
             "wysokosc_nad_terenem_m": float(row["wysokosc_nad_terenem_m"]),
             "rodzaj_syreny": row["rodzaj_syreny"],
-            "wlasciciel": row["wlasciciel"],
-            "gsm": row["gsm_flag"] == "1",
+            "wlasciciel": row.get("wlasciciel", ""),
+            "gsm": row.get("gsm_flag") == "1",
             "gmina": row["gmina"],
             "in_powiat": bool(inside[i]),
+            **({"poprawka": row["poprawka"]} if row.get("poprawka") else {}),
         }
         for i, row in enumerate(rows)
         if near[i]
@@ -160,6 +192,7 @@ def prepare(
     cell_m: float = 25.0,
     surface_cell_m: float = 10.0,
     name: str | None = None,
+    corrections: Path | None = CORRECTIONS,
 ) -> dict[str, Any]:
     codes = sorted({teryt} if isinstance(teryt, str) else set(teryt))
     layers = data_root / "layers/soia-quickstart.gpkg"
@@ -221,7 +254,7 @@ def prepare(
     v10 = sources.warp_to_grid(
         [data_root / "rasters/coverage-class-v10.cog.tif"], grid, Resampling.nearest
     )
-    sirens = _sirens(data_root, powiat.buffer(BUFFER_M), powiat)
+    sirens = _sirens(_inventory(data_root, layers, corrections), powiat.buffer(BUFFER_M), powiat)
     dataset = Dataset(
         meta={
             "teryt": dataset_code(codes),
@@ -235,6 +268,7 @@ def prepare(
             ],
             "sources": [
                 "Syreny: inwentaryzacja KG PSP, wydanie 2026.05 (V9)",
+                *_corrections_note(sirens),
                 terrain_note,
                 "Las: ESA WorldCover 2021 v200, 10 m, tylko zwarte kompleksy",
                 "Zabudowa: OpenStreetMap (ODbL), warstwa V11",
@@ -256,6 +290,26 @@ def prepare(
         "population": round(float(population.sum())),
         "terrain": terrain_note,
         "terrain_range_m": [round(float(terrain.min())), round(float(terrain.max()))],
+    }
+
+
+def replace_sirens(root: Path, data_root: Path, corrections: Path | None = CORRECTIONS) -> dict[str, Any]:
+    """Odtwarza syreny gotowego zestawu z wydania i poprawek lokalnych; reszta danych bez zmian."""
+    dataset = load_dataset(root)
+    layers = data_root / "layers/soia-quickstart.gpkg"
+    powiat = load_area(layers, powiat_codes(dataset.meta)).union_all()
+    before = {siren["nr_ref"]: siren for siren in dataset.sirens}
+    dataset.sirens = _sirens(_inventory(data_root, layers, corrections), powiat.buffer(BUFFER_M), powiat)
+    after = {siren["nr_ref"]: siren for siren in dataset.sirens}
+    listed = [s for s in dataset.meta["sources"] if not s.startswith(CORRECTIONS_NOTE)]
+    place = next((i + 1 for i, s in enumerate(listed) if s.startswith("Syreny:")), 0)
+    dataset.meta["sources"] = [*listed[:place], *_corrections_note(dataset.sirens), *listed[place:]]
+    dataset.meta["created"] = datetime.now(UTC).date().isoformat()
+    save_dataset(dataset, root)
+    return {
+        "output": str(root), "syreny": len(after),
+        "dodane": sorted(after.keys() - before.keys()), "usuniete": sorted(before.keys() - after.keys()),
+        "zmienione": sorted(ref for ref in after.keys() & before.keys() if after[ref] != before[ref]),
     }
 
 
@@ -368,15 +422,36 @@ MOUNT_KINDS = (
     "dworzec autobusowy",
 )
 SITE_SPACING_M = 100.0
+# Obiekty zamieszkania zbiorowego (kategoria ZL V i podobne), od największych do najmniejszych.
+LODGING_KINDS = (
+    "hotel", "sanatorium", "ośrodek szkoleniowo-wypoczynkowy", "dom studencki",
+    "internat lub bursa szkolna", "schronisko turystyczne", "dom wypoczynkowy", "pensjonat",
+    "zajazd", "dom rekolekcyjny", "dom dziecka", "placówka opiekuńczo-wychowawcza",
+)
+LODGING_SPACING_M = 200.0
+LODGING_MIN_M2 = 200.0   # mniejsze budynki to zwykle domki i kwatery prywatne
+
+
+def _lodging_sites(buildings: gpd.GeoDataFrame, public: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hotele, pensjonaty i internaty tam, gdzie w pobliżu nie ma budynku publicznego."""
+    return _building_sites(
+        buildings[buildings.area >= LODGING_MIN_M2], LODGING_KINDS, LODGING_SPACING_M, "zl", public)
 
 
 def _public_sites(buildings: gpd.GeoDataFrame) -> list[dict[str, Any]]:
-    """Jedno miejsce na 100 m: z zespołu budynków zostaje najbardziej typowy i największy."""
+    return _building_sites(buildings, MOUNT_KINDS, SITE_SPACING_M, "bdot10k")
+
+
+def _building_sites(
+    buildings: gpd.GeoDataFrame, kinds: Sequence[str], spacing: float, source: str,
+    taken: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """Jedno miejsce na `spacing` metrów: zostaje najbardziej typowy i największy budynek."""
 
     def rank(value: Any) -> int:
         # Budynek z kilkoma funkcjami ma w GML listę; liczy się najbardziej typowa z nich.
         names = [value] if isinstance(value, str) else [] if value is None else list(value)
-        return min((MOUNT_KINDS.index(n) for n in names if n in MOUNT_KINDS), default=-1)
+        return min((kinds.index(n) for n in names if n in kinds), default=-1)
 
     ranks = buildings["funkcjaSzczegolowaBudynku"].map(rank)
     frame, ranks = buildings[ranks >= 0], ranks[ranks >= 0]
@@ -387,10 +462,10 @@ def _public_sites(buildings: gpd.GeoDataFrame) -> list[dict[str, Any]]:
     )
     kept: list[dict[str, Any]] = []
     for kind, _, x, y in rows:
-        if all(math.hypot(x - s["x"], y - s["y"]) >= SITE_SPACING_M for s in kept):
+        if all(math.hypot(x - s["x"], y - s["y"]) >= spacing for s in (*taken, *kept)):
             kept.append({
                 "id": f"B{x:.0f}-{y:.0f}", "x": round(x, 1), "y": round(y, 1),
-                "kind": MOUNT_KINDS[kind], "source": "bdot10k",
+                "kind": kinds[kind], "source": source,
             })
     return kept
 
@@ -456,8 +531,10 @@ def add_national_models(root: Path, cache: Path, manifest_path: Path) -> dict[st
          "kind": row.bldg, "source": "osm"}
         for row in mounts.itertuples()
     ]
+    buildings = sources.standing(frames["OT_BUBD_A"])
+    public = _public_sites(buildings)
     dataset.sites = [
-        site for site in national_sites + _public_sites(sources.standing(frames["OT_BUBD_A"]))
+        site for site in national_sites + public + _lodging_sites(buildings, public)
         if (cell := grid.index(site["x"], site["y"])) and dataset.gmina[cell]
     ]
     kinds = ("V10 z BDOT10k:", "Strefy powodziowe:")
@@ -468,7 +545,7 @@ def add_national_models(root: Path, cache: Path, manifest_path: Path) -> dict[st
         "Strefy powodziowe: ISOK MZP/MRP, raster V12 z wydania 2026.05",
     ]
     save_dataset(dataset, root)
-    count = {name: sum(s["source"] == name for s in dataset.sites) for name in ("osm", "bdot10k")}
+    count = {name: sum(s["source"] == name for s in dataset.sites) for name in ("osm", "bdot10k", "zl")}
     return {
         "output": str(root), "miejsca": count,
         "ludnosc_w_strefie": round(float(dataset.population[dataset.risk > 0].sum())),

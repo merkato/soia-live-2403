@@ -23,6 +23,9 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
    cieszyńskim. Do wyjaśnienia z właścicielem danych; nie usuwać samodzielnie.
 5. `soia live models` dodaje V10 z BDOT10k, metodę V13 i dobór miejsc dla wszystkich
    mieszkańców (`national.py`, `placement.py`). Po `prepare` uruchom `terrain`, `cover`, `models`, `noise`.
+   Trwałe poprawki ewidencji: `data/corrections/live/*.csv` (format nakładki krajowej), nakładane przez
+   `prepare` i `soia live sirens`; plików wydania z Zenodo nie zmieniaj. Plik Jeleniej Góry powstał z
+   inwentaryzacji KM PSP z 10.2026 i odpowiedzi KM PSP z 31.12.2026: moc silnika syren analogowych jest przeliczona na profil jak w V9.
    Hałas tła + 15 dB i głos z syren cyfrowych: `noise.py`; poziomy tła to założenia, nie pomiar.
 6. Obszar KM PSP Jelenia Góra (0261 i 0206) ma od 2026-12-29 osobne repozytorium
    `merkato/soia-live-jelenia-gora`, z danymi i portem 8001. Kod w `src/soia/live` jest wspólny,
