@@ -405,7 +405,7 @@ def test_areas_load_at_start(tmp_path, monkeypatch):
     load = ar.load_dataset
 
     def damaged(path):
-        if "0101" in str(path):
+        if path.parent.name == "0101":           # nazwa wersji ma datę, np. 20270101
             raise ValueError("uszkodzone dane")
         return load(path)
 
