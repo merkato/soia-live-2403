@@ -119,7 +119,7 @@ Każde z nich wymaga `--state /state`.
 
 Aplikacja z biblioteką zajmuje ok. 0,2 GB, a każdy wczytany obszar kolejne ok. 0,3 GB i więcej
 po raportach oraz doborze miejsc. Dwa obszary pod obciążeniem zajęły 1,3 GB,
-a pięć (w tym powiat kielecki z Kielcami, ok. 0,7 GB) ok. 2 GB w szczycie. W pamięci zostają
+a siedem (w tym powiat kielecki z Kielcami, ok. 0,7 GB) ok. 2,9 GB w szczycie. W pamięci zostają
 cztery ostatnio używane (`serve --max-loaded`), a pierwsze wczytanie obszaru trwa
 od kilkunastu sekund do minuty. Po starcie serwer wczytuje obszary sam, w tle.
 

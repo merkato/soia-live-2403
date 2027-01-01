@@ -29,14 +29,15 @@ Reszta repozytorium to krajowa analiza KG PSP (`upstream`: KGPSP/soia-analiza-za
    Hałas tła + 15 dB i głos z syren cyfrowych: `noise.py`; poziomy tła to założenia, nie pomiar.
 6. Obszar KM PSP Jelenia Góra (0261 i 0206) ma od 2026-12-29 osobne repozytorium
    `merkato/soia-live-jelenia-gora`, z danymi i portem 8001. Kod w `src/soia/live` jest wspólny,
-   różnią się tylko domyślne ścieżki, więc poprawki przenoś do obu repozytoriów.
+   więc poprawki przenoś do obu repozytoriów. Tamta wersja jest dla jednej osoby: ma inne domyślne
+   ścieżki, skrócony `areas.py` i nie ma kont, logowania, panelu ani paczek (stan przeniesiony: `e1d8a51`).
    Kilka powiatów w jednym zestawie: `prepare --teryt 0261 0206 --name ...`.
 7. Wdrożenie na OVH: `deploy/compose.yml` (Caddy, HTTPS, hasło).
 8. Wiele obszarów w jednej aplikacji z logowaniem: `deploy/wiele.yml` (port 8002), `areas.py`
    (paczki, wczytywanie na żądanie), `accounts.py` (konta), instrukcja `docs/how-to/kilka-powiatow.md`.
    Nowe ścieżki z danymi dodawaj tylko do routera `api` w `app.py`, bo tam jest reguła dostępu.
    Nazwy rodzajów syren są w danych (`siren_kinds` w `meta.json`), nie w kodzie.
-   Paczki z 2026-12-31: 0206-0261, 0207, 2403, 2469 i 2604-2661 (powiat kielecki z Kielcami); poza 2403 dane są tylko w paczkach.
+   Paczki z 2026-12-31: 0206-0261, 0207, 2403, 2469 i 2604-2661 (powiat kielecki z Kielcami), z 2027-01-01: 0201 i 0208; poza 2403 dane są tylko w paczkach.
    Serwer `syreny.giswgorach.pl`: `deploy/syreny.yml`, `deploy/syreny.caddy`, instrukcja
    `docs/how-to/wdrozenie-syreny.md`. Panel administratora: `/administracja`, ścieżki tylko w routerze `panel`
    (`/api/admin`), bo tam jest reguła roli.
